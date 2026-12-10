@@ -167,6 +167,9 @@ private:
 
     Vec3  m_toolWorldPos{0.0f, 1.0f, 0.0f};
     Vec3  m_toolRayDir{0.0f, 0.0f, -1.0f};
+    uint32_t m_mousePxX = 0;
+    uint32_t m_mousePxY = 0;
+    float m_lastMpmMs = 0.0f;
     bool  m_toolActive = false;
 
     bool m_polarizer = false;

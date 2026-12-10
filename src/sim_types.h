@@ -151,7 +151,9 @@ struct GpuCounters {
     uint32_t dispBricks64[3]; // (ceil(activeBricks/64), 1, 1)
     uint32_t activeParticles; // live particle count (can grow with material brush)
     uint32_t prevActiveBricks;
-    uint32_t pad[17];
+    uint32_t pad0;            // aligns pickPos to byte offset 64
+    float    pickPos[4];      // xyz = world hit under mouse cursor, w = hit distance
+    uint32_t pad[12];
 };
 static_assert(sizeof(GpuCounters) == 128, "GpuCounters must be 128 bytes");
 

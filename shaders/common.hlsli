@@ -103,6 +103,7 @@ static const uint CNT_DISP_TILES       = 28; // 3 uints
 static const uint CNT_DISP_BRICKS64    = 40; // 3 uints
 static const uint CNT_ACTIVE_PARTICLES = 52;
 static const uint CNT_PREV_BRICKS      = 56;
+static const uint CNT_PICK_POS         = 64; // float4(worldPos.xyz, hitDist) as uint4
 
 // Scene container / tank bounds helper (used identically by physics collision & ray tracer!)
 void getSceneContainerBounds(uint sceneId, out float3 bMin, out float3 bMax) {

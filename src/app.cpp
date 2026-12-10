@@ -322,15 +322,29 @@ void App::update(float dtSec, const InputState& in) {
     if (in.keys[0x26] || in.keys['U']) m_sunElevation = std::min(1.48f, m_sunElevation + 0.9f * dt);
     if (in.keys[0x28] || in.keys['J']) m_sunElevation = std::max(0.12f, m_sunElevation - 0.9f * dt);
 
+    m_mousePxX = std::clamp(uint32_t(std::max(0.0f, in.mouseX)), 0u, m_width - 1u);
+    m_mousePxY = std::clamp(uint32_t(std::max(0.0f, in.mouseY)), 0u, m_height - 1u);
+
     m_toolActive = in.mouseLeft;
     if (m_toolActive) {
         float aspect = float(m_width) / float(m_height);
         float ndcX = (in.mouseX / float(m_width)) * 2.0f - 1.0f;
         float ndcY = 1.0f - (in.mouseY / float(m_height)) * 2.0f;
         m_toolRayDir = m_cam.screenRayDir(ndcX, ndcY, aspect);
-        float dist = std::clamp(dot(m_cam.target - m_cam.pos, m_cam.forward) / std::max(0.2f, dot(m_toolRayDir, m_cam.forward)), 1.0f, 10.0f);
-        m_toolWorldPos = m_cam.pos + m_toolRayDir * dist;
-        m_toolWorldPos.y = std::max(0.25f, m_toolWorldPos.y);
+
+        // Prefer exact GPU surface hit under cursor; fallback to camera target plane
+        GpuCounters prevCnt{};
+        if (void* ptr = m_gpu->mapBuffer(m_countersReadback)) {
+            std::memcpy(&prevCnt, ptr, sizeof(prevCnt));
+        }
+        if (prevCnt.pickPos[3] > 0.15f && prevCnt.pickPos[3] < 16.0f &&
+            std::isfinite(prevCnt.pickPos[0]) && std::isfinite(prevCnt.pickPos[1]) && std::isfinite(prevCnt.pickPos[2])) {
+            m_toolWorldPos = Vec3{prevCnt.pickPos[0], std::max(0.22f, prevCnt.pickPos[1]), prevCnt.pickPos[2]};
+        } else {
+            float dist = std::clamp(dot(m_cam.target - m_cam.pos, m_cam.forward) / std::max(0.2f, dot(m_toolRayDir, m_cam.forward)), 1.0f, 10.0f);
+            m_toolWorldPos = m_cam.pos + m_toolRayDir * dist;
+            m_toolWorldPos.y = std::max(0.22f, m_toolWorldPos.y);
+        }
     }
 
     if (!m_paused) {
@@ -392,9 +406,13 @@ void App::updateFrameUniforms(float dtSec) {
     u.toolActive = m_toolActive ? 1u : 0u;
     u.diagMode = m_diagMode;
 
-    u.fps = m_fpsSmooth;
-    u.frameMs = float(m_gpu->getPassTimeMs(PASS_TOTAL));
-    u.mpmMs = float(m_gpu->getPassTimeMs(PASS_MPM));
+    float curMpmMs = float(m_gpu->getPassTimeMs(PASS_MPM));
+    if (!m_paused && curMpmMs > 0.05f) m_lastMpmMs = curMpmMs;
+    float curTotMs = float(m_gpu->getPassTimeMs(PASS_TOTAL));
+
+    u.fps = (m_cfg.captureMode && curTotMs > 0.1f) ? (1000.0f / (curTotMs + (m_paused ? m_lastMpmMs : 0.0f))) : m_fpsSmooth;
+    u.frameMs = curTotMs + (m_paused ? m_lastMpmMs : 0.0f);
+    u.mpmMs = m_paused ? m_lastMpmMs : curMpmMs;
     u.sdfMs = float(m_gpu->getPassTimeMs(PASS_SDF));
     u.causticMs = float(m_gpu->getPassTimeMs(PASS_CAUSTIC));
     u.renderMs = float(m_gpu->getPassTimeMs(PASS_PT));
@@ -737,6 +755,10 @@ void App::recordPathTraceAndDenoise() {
     m_gpu->cmdTimestampBegin(PASS_PT);
     m_gpu->cmdBindPipeline(m_pipeSpectralPT);
     {
+        PushConstants ptPc{};
+        ptPc.u0 = m_mousePxX;
+        ptPc.u1 = m_mousePxY;
+        m_gpu->cmdPushConstants(&ptPc, sizeof(ptPc));
         ComputeBindings b{};
         b.cbv[0] = m_frameUbo;
         b.srvBuf[0] = m_brickLUT;

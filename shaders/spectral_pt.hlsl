@@ -412,12 +412,42 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     HitInfo hit;
     bool didHit = traceScene(ro, rd, 30.0, gBrickLUT, gCoarseOcc, gBrickSDF, gBrickOpt, hit);
 
+    // GPU ray-pick under mouse cursor pixel (zero CPU stall via async counter readback!)
+    if (px.x == gPush.u0 && px.y == gPush.u1) {
+        if (didHit) {
+            gCounters.Store4(CNT_PICK_POS, asuint(float4(hit.pos, hit.t)));
+        } else {
+            gCounters.Store4(CNT_PICK_POS, asuint(float4(0.0, 0.0, 0.0, 0.0)));
+        }
+    }
+
+    // Subtle volumetric interactive tool aura when left-clicking (Torch / Cryo / Blast / Brush)
+    float3 toolGlow = float3(0, 0, 0);
+    if (gToolActive != 0u && gDebugView < VIEW_BRICKS_SDF) {
+        float3 oc = ro - gToolPos.xyz;
+        float b = dot(oc, rd);
+        float rad = max(gToolPos.w * 0.55, 0.12);
+        float tClose = max(-b, 0.0);
+        float maxT = didHit ? hit.t : 25.0;
+        if (tClose < maxT) {
+            float d = length(ro + rd * tClose - gToolPos.xyz);
+            if (d < rad) {
+                float rim = pow(1.0 - d / rad, 2.2);
+                float3 tCol = (gToolId == TOOL_TORCH) ? float3(3.2, 1.1, 0.25) :
+                              (gToolId == TOOL_CRYO)  ? float3(0.35, 1.8, 3.0) :
+                              (gToolId == TOOL_BLAST) ? float3(2.4, 1.5, 0.4) :
+                                                        float3(0.8, 1.2, 1.4);
+                toolGlow = tCol * rim * 0.45;
+            }
+        }
+    }
+
     if (!didHit) {
         float3 sky = heroSpectralToRGB(sampleSkySpectrum(rd, lambdas), lambdas);
         if (polarizerOn) sky *= 0.06; // crossed polarizer darkens unpolarized background!
         if (gDebugView == VIEW_CAUSTICS || gDebugView == VIEW_GI_SSS) sky = 0.0;
         gRawDiff[px] = float4(0, 0, 0, 1);
-        gRawSpec[px] = float4(sky, 1);
+        gRawSpec[px] = float4(sky + toolGlow, 1);
         gGBuf0[px]   = float4(0, 0, 0, 100.0);
         gGBuf1[px]   = float4(0, 0, 0, 0);
         return;
@@ -841,7 +871,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     }
 
     float3 rgbDiff = heroSpectralToRGB(L_diff, lambdas);
-    float3 rgbSpec = heroSpectralToRGB(L_spec, lambdas) + causticRGB;
+    float3 rgbSpec = heroSpectralToRGB(L_spec, lambdas) + causticRGB + toolGlow;
 
     // Debug view routing
     if (gDebugView == VIEW_CAUSTICS) {
