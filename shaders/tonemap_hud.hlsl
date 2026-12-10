@@ -227,6 +227,9 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         col = saturate(hdr);
     } else {
         col = acesFilmic(hdr * gExposure);
+        // Subtle cinema micro-contrast & saturation lift so dark optical tables stay deep obsidian while rainbows pop
+        float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
+        col = saturate(lerp(float3(luma, luma, luma), col, 1.12));
     }
     col = linearToSRGB(col);
 

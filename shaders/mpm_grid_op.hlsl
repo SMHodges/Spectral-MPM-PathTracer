@@ -36,6 +36,7 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
     uint cellIdx = bId * 64u + tid;
     int4 mm = gMassMom[cellIdx];
     float mass = float(mm.w) / FP_MASS;
+    bool fullOptical = (gPush.u0 != 0u);
 
     if (mass > 1e-6) {
         float invMass = 1.0 / mass;
@@ -43,15 +44,17 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
 
         float3 vel = (float3(mm.xyz) / FP_MOM) * invMass;
 
-        int4 auxI = gAux[cellIdx];
-        int4 mat1I = gMat1[cellIdx];
-
-        float temp    = clamp((float(auxI.x) / FP_TEMP) * invMass, 120.0, 2600.0);
-        float sigDiff = max(0.0, (float(auxI.y) / FP_STRESS) * invMass);
-        float sigCos  = (float(auxI.z) / FP_STRESS) * invMass;
-        float sigSin  = (float(auxI.w) / FP_STRESS) * invMass;
-        float theta   = 0.5 * atan2(sigSin, sigCos);
-        float dmg     = saturate((float(mat1I.z) / FP_MASS) * invMass);
+        float temp = 295.0, sigDiff = 0.0, theta = 0.0, dmg = 0.0;
+        if (fullOptical) {
+            int4 auxI = gAux[cellIdx];
+            int4 mat1I = gMat1[cellIdx];
+            temp    = clamp((float(auxI.x) / FP_TEMP) * invMass, 120.0, 2600.0);
+            sigDiff = max(0.0, (float(auxI.y) / FP_STRESS) * invMass);
+            float sigCos  = (float(auxI.z) / FP_STRESS) * invMass;
+            float sigSin  = (float(auxI.w) / FP_STRESS) * invMass;
+            theta   = 0.5 * atan2(sigSin, sigCos);
+            dmg     = saturate((float(mat1I.z) / FP_MASS) * invMass);
+        }
 
         // Gravity (unless Zero-G flag bit1 set)
         if ((gFlags & 2u) == 0u) {
@@ -67,16 +70,13 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
                 float falloff = 1.0 - dist / rad;
                 falloff = falloff * falloff;
                 if (gToolId == TOOL_BLAST) {
-                    // Radial blast + forward cannon impulse
                     float3 dir = (dist > 1e-4) ? (toCell / dist) : float3(0, 1, 0);
                     vel += (dir * 18.0 + gToolDir.xyz * 22.0) * falloff * dt * 8.0;
-                } else if (gToolId == TOOL_TORCH) {
-                    // Thermal torch heats toward 1750 K + buoyant updraft
-                    temp = lerp(temp, 1780.0, saturate(falloff * dt * 24.0));
+                } else if (gToolId == TOOL_TORCH && fullOptical) {
+                    temp = lerp(temp, 1850.0, saturate(falloff * dt * 96.0));
                     vel.y += 4.5 * falloff * dt;
-                } else if (gToolId == TOOL_CRYO) {
-                    // Cryo beam rapidly chills toward 205 K
-                    temp = lerp(temp, 205.0, saturate(falloff * dt * 32.0));
+                } else if (gToolId == TOOL_CRYO && fullOptical) {
+                    temp = lerp(temp, 200.0, saturate(falloff * dt * 120.0));
                 }
             }
         }
@@ -92,9 +92,8 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
                 float3 vRel = vel - impVel;
                 float vn = dot(vRel, n);
                 if (vn < 0.0) {
-                    vel -= n * vn * 1.15; // crisp rigid impact
+                    vel -= n * vn * 1.18;
                 }
-                // Extra outward push if deeply inside sphere
                 if (d < imp.w) {
                     vel += n * (imp.w - d) * 18.0;
                 }
@@ -106,10 +105,8 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
         getSceneContainerBounds(gSceneId, bMin, bMax);
         float margin = GRID_DX * 1.5;
 
-        // Floor (sticky-friction optical stone table / tank bed)
         if (worldPos.y < bMin.y + margin) {
             if (vel.y < 0.0) vel.y = 0.0;
-            // Subtle table friction so glass/gel sits cleanly without sliding infinitely
             float fric = (gSceneId == 2) ? 0.992 : 0.94;
             vel.x *= fric;
             vel.z *= fric;
@@ -120,28 +117,28 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
         if (worldPos.z < bMin.z + margin && vel.z < 0.0) vel.z = 0.0;
         if (worldPos.z > bMax.z - margin && vel.z > 0.0) vel.z = 0.0;
 
-        // Clamp max speed for unconditional CFL safety
         float spd = length(vel);
         if (spd > 22.0) vel *= (22.0 / spd);
-
-        // Mild air drag
         vel *= exp(-0.18 * dt);
 
-        // Store float4(vel, mass) in-place into gMassMom & float4(temp, sigDiff, theta, dmg) into gAux
         gMassMom[cellIdx] = asint(float4(vel, mass));
-        gAux[cellIdx]     = asint(float4(temp, sigDiff, theta, dmg));
-        gMat1[cellIdx].w  = asint(temp); // snapshot pre-diffusion temp for thermal Laplacian pass
-
-        if (temp > 920.0) {
-            InterlockedAdd(gsHotCount, 1u);
-            InterlockedMax(gsMaxTempBits, asuint(temp));
+        if (fullOptical) {
+            gAux[cellIdx]    = asint(float4(temp, sigDiff, theta, dmg));
+            gMat1[cellIdx].w = asint(temp);
+            if (temp > 920.0) {
+                InterlockedAdd(gsHotCount, 1u);
+                InterlockedMax(gsMaxTempBits, asuint(temp));
+            }
         }
     } else {
         gMassMom[cellIdx] = int4(0, 0, 0, 0);
-        gAux[cellIdx]     = asint(float4(295.0, 0.0, 0.0, 0.0));
-        gMat1[cellIdx].w  = asint(295.0);
+        if (fullOptical) {
+            gAux[cellIdx]    = asint(float4(295.0, 0.0, 0.0, 0.0));
+            gMat1[cellIdx].w = asint(295.0);
+        }
     }
 
+    if (!fullOptical) return;
     GroupMemoryBarrierWithGroupSync();
 
     if (tid == 0 && gsHotCount >= 2u) {

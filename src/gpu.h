@@ -25,7 +25,8 @@ enum class TextureFormat : uint32_t {
     RG16F       = 2,
     R32_UINT    = 3,
     R32F        = 4,
-    RGBA32F     = 5
+    RGBA32F     = 5,
+    R16F        = 6
 };
 
 struct BufferHandle   { uint32_t id = 0; explicit operator bool() const { return id != 0; } };

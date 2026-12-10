@@ -34,6 +34,7 @@ DXGI_FORMAT toDxgiFormat(TextureFormat fmt) {
         case TextureFormat::R32_UINT:    return DXGI_FORMAT_R32_UINT;
         case TextureFormat::R32F:        return DXGI_FORMAT_R32_FLOAT;
         case TextureFormat::RGBA32F:     return DXGI_FORMAT_R32G32B32A32_FLOAT;
+        case TextureFormat::R16F:        return DXGI_FORMAT_R16_FLOAT;
     }
     return DXGI_FORMAT_R8G8B8A8_UNORM;
 }
@@ -46,6 +47,7 @@ uint32_t formatBytesPerPixel(TextureFormat fmt) {
         case TextureFormat::R32_UINT:    return 4;
         case TextureFormat::R32F:        return 4;
         case TextureFormat::RGBA32F:     return 16;
+        case TextureFormat::R16F:        return 2;
     }
     return 4;
 }

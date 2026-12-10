@@ -98,13 +98,13 @@ private:
     BufferHandle m_emissiveList{};
 
     // Sparse brick cell buffers (MAX_BRICKS * 64)
-    BufferHandle m_brickMassMom{};
-    BufferHandle m_brickAux{};
-    BufferHandle m_brickMat0{};
-    BufferHandle m_brickMat1{};
-    BufferHandle m_brickSDF{};
-    BufferHandle m_brickSDFTmp{};
-    BufferHandle m_brickOpt{};
+    BufferHandle  m_brickMassMom{};
+    BufferHandle  m_brickAux{};
+    BufferHandle  m_brickMat0{};
+    BufferHandle  m_brickMat1{};
+    BufferHandle  m_brickSDF{};
+    BufferHandle  m_brickOpt{};
+    TextureHandle m_texSdf3D{}; // Hardware-filtered 256x160x256 R16F 3D narrow-band SDF texture!
 
     // Caustic photon hash grid buffers
     BufferHandle m_photonKeys{};

@@ -26,7 +26,7 @@ static const uint MAX_EMISSIVE_BRICKS = 8192;
 
 static const uint PHOTON_HASH_SIZE = 524288;
 static const uint PHOTON_HASH_MASK = 524287;
-static const uint PHOTON_COUNT = 262144;
+static const uint PHOTON_COUNT = 524288;
 
 static const uint INVALID_BRICK = 0xFFFFFFFFu;
 

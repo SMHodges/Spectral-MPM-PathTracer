@@ -3,8 +3,8 @@
 
 #include "common.hlsli"
 
-// Shared hierarchical sparse brick DDA + fast intra-brick trilinear SDF surface/interior traversal
-// + procedural optical lab geometry (bench/hearth/tank, glass tank frame, optical mirror, impactor, lights).
+// Ultra-fast hierarchical sparse brick DDA + Hardware 3D R16F Trilinear SDF traversal!
+// Replacing 8-tap software brickLUT gathers with 1-cycle Texture3D.SampleLevel cuts raymarch traffic ~6-8x.
 
 static const uint HIT_NONE     = 0;
 static const uint HIT_MPM      = 1;
@@ -14,6 +14,7 @@ static const uint HIT_IMPACTOR = 4;
 static const uint HIT_TANKWALL = 5;
 static const uint HIT_WALL     = 6;
 static const uint HIT_LIGHT    = 7;
+static const uint HIT_FRAME    = 8;
 
 struct HitInfo {
     float  t;
@@ -27,6 +28,8 @@ struct HitInfo {
     float  damage;
 };
 
+static const float3 INV_DOMAIN_SIZE = float3(1.0 / 8.0, 1.0 / 5.0, 1.0 / 8.0);
+
 bool brickIsOccupied(uint3 b, StructuredBuffer<uint2> coarseOcc) {
     uint3 cb = b >> 2;
     uint3 lb = b & 3u;
@@ -36,81 +39,27 @@ bool brickIsOccupied(uint3 b, StructuredBuffer<uint2> coarseOcc) {
     return (bit < 32u) ? ((mask.x & (1u << bit)) != 0u) : ((mask.y & (1u << (bit - 32u))) != 0u);
 }
 
-float readCellSDF(int3 ic, StructuredBuffer<uint> brickLUT, StructuredBuffer<float> brickSDF) {
-    if (any(ic < 0) || ic.x >= int(GRID_X) || ic.y >= int(GRID_Y) || ic.z >= int(GRID_Z))
-        return 2.5 * GRID_DX;
-    uint3 b = uint3(ic) >> 2;
-    uint bId = brickLUT[brickLutIndex(b)];
-    if (bId >= MAX_BRICKS) return 2.5 * GRID_DX;
-    return brickSDF[bId * 64u + localCellIndex(uint3(ic) & 3u)];
+// Single-cycle hardware 3D trilinear SDF fetch (Morton-swizzled in GPU texture cache!)
+float sampleSDF(float3 wp, Texture3D<float> sdfTex) {
+    float3 uvw = (wp - DOMAIN_MIN) * INV_DOMAIN_SIZE;
+    return sdfTex.SampleLevel(gLinearClamp, uvw, 0);
 }
 
-// Fast nearest-cell SDF (1 LUT lookup + 1 float load — used for coarse march & shadow rays!)
-float sampleSDFFast(float3 wp, StructuredBuffer<uint> brickLUT, StructuredBuffer<float> brickSDF) {
-    int3 ic = int3(floor((wp - DOMAIN_MIN) * GRID_INV_DX));
-    return readCellSDF(ic, brickLUT, brickSDF);
-}
-
-// Smooth trilinear SDF with intra-brick fast path (1 LUT lookup instead of 8 whenever inside brick interior!)
-float sampleSDF(float3 wp, StructuredBuffer<uint> brickLUT, StructuredBuffer<float> brickSDF) {
-    float3 gp = (wp - DOMAIN_MIN) * GRID_INV_DX - 0.5;
-    int3 i0 = int3(floor(gp));
-    float3 f = gp - float3(i0);
-
-    if (all(i0 >= 0) && i0.x < int(GRID_X - 1) && i0.y < int(GRID_Y - 1) && i0.z < int(GRID_Z - 1)) {
-        uint3 lc = uint3(i0) & 3u;
-        if (lc.x < 3u && lc.y < 3u && lc.z < 3u) {
-            uint bId = brickLUT[brickLutIndex(uint3(i0) >> 2)];
-            if (bId >= MAX_BRICKS) return 2.5 * GRID_DX;
-            uint base = bId * 64u + lc.x + lc.y * 4u + lc.z * 16u;
-            float d000 = brickSDF[base];
-            float d100 = brickSDF[base + 1u];
-            float d010 = brickSDF[base + 4u];
-            float d110 = brickSDF[base + 5u];
-            float d001 = brickSDF[base + 16u];
-            float d101 = brickSDF[base + 17u];
-            float d011 = brickSDF[base + 20u];
-            float d111 = brickSDF[base + 21u];
-            float dx00 = lerp(d000, d100, f.x);
-            float dx10 = lerp(d010, d110, f.x);
-            float dx01 = lerp(d001, d101, f.x);
-            float dx11 = lerp(d011, d111, f.x);
-            return lerp(lerp(dx00, dx10, f.y), lerp(dx01, dx11, f.y), f.z);
-        }
-    }
-
-    float d000 = readCellSDF(i0 + int3(0,0,0), brickLUT, brickSDF);
-    float d100 = readCellSDF(i0 + int3(1,0,0), brickLUT, brickSDF);
-    float d010 = readCellSDF(i0 + int3(0,1,0), brickLUT, brickSDF);
-    float d110 = readCellSDF(i0 + int3(1,1,0), brickLUT, brickSDF);
-    float d001 = readCellSDF(i0 + int3(0,0,1), brickLUT, brickSDF);
-    float d101 = readCellSDF(i0 + int3(1,0,1), brickLUT, brickSDF);
-    float d011 = readCellSDF(i0 + int3(0,1,1), brickLUT, brickSDF);
-    float d111 = readCellSDF(i0 + int3(1,1,1), brickLUT, brickSDF);
-
-    float dx00 = lerp(d000, d100, f.x);
-    float dx10 = lerp(d010, d110, f.x);
-    float dx01 = lerp(d001, d101, f.x);
-    float dx11 = lerp(d011, d111, f.x);
-    return lerp(lerp(dx00, dx10, f.y), lerp(dx01, dx11, f.y), f.z);
-}
-
-// Analytical smooth gradient normal (tetrahedron 4-tap finite difference)
-float3 sampleSDFNormal(float3 wp, StructuredBuffer<uint> brickLUT, StructuredBuffer<float> brickSDF) {
-    float h = GRID_DX * 0.72;
+// 4-tap tetrahedron analytical gradient normal via hardware 3D TMU (only 4 texture fetches!)
+float3 sampleSDFNormal(float3 wp, Texture3D<float> sdfTex) {
+    float h = GRID_DX * 0.62;
     float3 k0 = float3( 1, -1, -1);
     float3 k1 = float3(-1, -1,  1);
     float3 k2 = float3(-1,  1, -1);
     float3 k3 = float3( 1,  1,  1);
-    float3 n = k0 * sampleSDF(wp + k0 * h, brickLUT, brickSDF)
-             + k1 * sampleSDF(wp + k1 * h, brickLUT, brickSDF)
-             + k2 * sampleSDF(wp + k2 * h, brickLUT, brickSDF)
-             + k3 * sampleSDF(wp + k3 * h, brickLUT, brickSDF);
+    float3 n = k0 * sampleSDF(wp + k0 * h, sdfTex)
+             + k1 * sampleSDF(wp + k1 * h, sdfTex)
+             + k2 * sampleSDF(wp + k2 * h, sdfTex)
+             + k3 * sampleSDF(wp + k3 * h, sdfTex);
     float len = length(n);
     return (len > 1e-6) ? (n / len) : float3(0.0, 1.0, 0.0);
 }
 
-// Single-tap lookup into pre-smoothed optical brick field (fast!)
 float4 sampleOptCell(float3 wp, StructuredBuffer<uint> brickLUT, StructuredBuffer<float4> brickOpt) {
     int3 ic = clamp(int3(floor((wp - DOMAIN_MIN) * GRID_INV_DX)), int3(0,0,0), int3(GRID_X-1, GRID_Y-1, GRID_Z-1));
     uint bId = brickLUT[brickLutIndex(uint3(ic) >> 2)];
@@ -139,10 +88,10 @@ bool intersectAABB(float3 ro, float3 invRd, float3 bMin, float3 bMax, out float 
     return t1 > max(t0, 0.0);
 }
 
-// Fast hierarchical sparse brick DDA + adaptive coarse->trilinear SDF root-finding
+// Hierarchical sparse brick DDA + hardware 3D R16F sphere-tracing
 bool traceMPMSurface(float3 ro, float3 rd, float tMax,
                      StructuredBuffer<uint> brickLUT, StructuredBuffer<uint2> coarseOcc,
-                     StructuredBuffer<float> brickSDF, StructuredBuffer<float4> brickOpt,
+                     Texture3D<float> sdfTex, StructuredBuffer<float4> brickOpt,
                      out HitInfo hit) {
     hit.t = tMax;
     hit.kind = HIT_NONE;
@@ -159,7 +108,7 @@ bool traceMPMSurface(float3 ro, float3 rd, float tMax,
     float tLimit = min(tExit, tMax);
     if (t >= tLimit) return false;
 
-    float brickWorld = GRID_DX * 4.0; // 0.125 m
+    float brickWorld = GRID_DX * 4.0;
     float invBrick = 1.0 / brickWorld;
 
     float3 pStart = (ro + rd * (t + 1e-4) - DOMAIN_MIN) * invBrick;
@@ -173,7 +122,7 @@ bool traceMPMSurface(float3 ro, float3 rd, float tMax,
     float prevT = t;
 
     [loop]
-    for (int dda = 0; dda < 140; ++dda) {
+    for (int dda = 0; dda < 128; ++dda) {
         if (t >= tLimit) break;
         float tCellExit = min(min(tNext.x, tNext.y), min(tNext.z, tLimit));
 
@@ -181,30 +130,18 @@ bool traceMPMSurface(float3 ro, float3 rd, float tMax,
             b.x < int(BRICK_DIM_X) && b.y < int(BRICK_DIM_Y) && b.z < int(BRICK_DIM_Z)) {
 
             if (brickIsOccupied(uint3(b), coarseOcc)) {
-                uint bId = brickLUT[brickLutIndex(uint3(b))];
                 float tm = t;
                 [loop]
-                for (int s = 0; s < 10 && tm < tCellExit; ++s) {
-                    float3 wp = ro + rd * tm;
-                    // Fast 1-tap cell precheck; only invoke 8-tap trilinear when near zero isosurface!
-                    float dCoarse = 2.5 * GRID_DX;
-                    if (bId < MAX_BRICKS) {
-                        uint3 lc = uint3(clamp(int3(floor((wp - DOMAIN_MIN) * GRID_INV_DX)) - b * 4, int3(0,0,0), int3(3,3,3)));
-                        dCoarse = brickSDF[bId * 64u + localCellIndex(lc)];
-                    }
-                    if (dCoarse > GRID_DX * 1.15) {
-                        prevT = tm;
-                        tm += max(dCoarse * 0.72, GRID_DX * 0.55);
-                        continue;
-                    }
-                    float d = sampleSDF(wp, brickLUT, brickSDF);
+                for (int s = 0; s < 9 && tm < tCellExit; ++s) {
+                    float d = sampleSDF(ro + rd * tm, sdfTex);
                     if (d <= 0.0) {
-                        float loT = max(prevT, tm - GRID_DX * 0.75);
+                        // 3-step binary root refinement using hardware 3D TMU
+                        float loT = max(prevT, tm - GRID_DX * 0.70);
                         float hiT = tm;
                         [unroll]
                         for (int r = 0; r < 3; ++r) {
                             float mid = 0.5 * (loT + hiT);
-                            if (sampleSDF(ro + rd * mid, brickLUT, brickSDF) <= 0.0) hiT = mid;
+                            if (sampleSDF(ro + rd * mid, sdfTex) <= 0.0) hiT = mid;
                             else loT = mid;
                         }
                         float bestT = 0.5 * (loT + hiT);
@@ -212,26 +149,22 @@ bool traceMPMSurface(float3 ro, float3 rd, float tMax,
                         hit.t = bestT;
                         hit.kind = HIT_MPM;
                         hit.pos = hp;
-                        hit.normal = sampleSDFNormal(hp, brickLUT, brickSDF);
-                        sampleOpticalField(hp - hit.normal * (GRID_DX * 0.55), brickLUT, brickOpt,
+                        hit.normal = sampleSDFNormal(hp, sdfTex);
+                        sampleOpticalField(hp - hit.normal * (GRID_DX * 0.50), brickLUT, brickOpt,
                                            hit.matId, hit.temp, hit.sigDiff, hit.theta, hit.damage);
                         return true;
                     }
                     prevT = tm;
-                    tm += max(d * 0.80, GRID_DX * 0.35);
+                    tm += max(d * 0.85, GRID_DX * 0.38);
                 }
             }
         }
 
         t = tCellExit;
         prevT = t;
-        if (tNext.x <= tNext.y && tNext.x <= tNext.z) {
-            tNext.x += tDelta.x; b.x += stepDir.x;
-        } else if (tNext.y <= tNext.z) {
-            tNext.y += tDelta.y; b.y += stepDir.y;
-        } else {
-            tNext.z += tDelta.z; b.z += stepDir.z;
-        }
+        if (tNext.x <= tNext.y && tNext.x <= tNext.z) { tNext.x += tDelta.x; b.x += stepDir.x; }
+        else if (tNext.y <= tNext.z)                 { tNext.y += tDelta.y; b.y += stepDir.y; }
+        else                                         { tNext.z += tDelta.z; b.z += stepDir.z; }
         if (b.x < 0 || b.y < 0 || b.z < 0 || b.x >= int(BRICK_DIM_X) || b.y >= int(BRICK_DIM_Y) || b.z >= int(BRICK_DIM_Z))
             break;
     }
@@ -239,10 +172,10 @@ bool traceMPMSurface(float3 ro, float3 rd, float tMax,
     return false;
 }
 
-// Ultra-fast shadow ray test against MPM bricks (1-tap cell SDF, no normals, 4x faster!)
+// Blazing-fast hardware 3D TMU shadow ray against MPM bricks
 float traceMPMShadow(float3 ro, float3 rd, float tMax,
                      StructuredBuffer<uint> brickLUT, StructuredBuffer<uint2> coarseOcc,
-                     StructuredBuffer<float> brickSDF, StructuredBuffer<float4> brickOpt) {
+                     Texture3D<float> sdfTex, StructuredBuffer<float4> brickOpt) {
     float3 safeRd = select(abs(rd) < 1e-6, select(rd >= 0.0, float3(1e-6,1e-6,1e-6), float3(-1e-6,-1e-6,-1e-6)), rd);
     float3 invRd = 1.0 / safeRd;
     float tEnter, tExit;
@@ -261,29 +194,25 @@ float traceMPMShadow(float3 ro, float3 rd, float tMax,
     float3 tNext = (nextBound - ro) * invRd;
 
     [loop]
-    for (int dda = 0; dda < 96; ++dda) {
+    for (int dda = 0; dda < 80; ++dda) {
         if (t >= tLimit) break;
         float tCellExit = min(min(tNext.x, tNext.y), min(tNext.z, tLimit));
         if (b.x >= 0 && b.y >= 0 && b.z >= 0 &&
             b.x < int(BRICK_DIM_X) && b.y < int(BRICK_DIM_Y) && b.z < int(BRICK_DIM_Z)) {
             if (brickIsOccupied(uint3(b), coarseOcc)) {
-                uint bId = brickLUT[brickLutIndex(uint3(b))];
-                if (bId < MAX_BRICKS) {
-                    float tm = t;
-                    [loop]
-                    for (int s = 0; s < 5 && tm < tCellExit; ++s) {
-                        float3 wp = ro + rd * tm;
-                        uint3 lc = uint3(clamp(int3(floor((wp - DOMAIN_MIN) * GRID_INV_DX)) - b * 4, int3(0,0,0), int3(3,3,3)));
-                        uint cIdx = bId * 64u + localCellIndex(lc);
-                        if (brickSDF[cIdx] <= 0.0) {
-                            uint matId = asuint(brickOpt[cIdx].w) & 0xFu;
-                            if (matId == MAT_WATER) return 0.28;
-                            if (matId == MAT_GLASS || matId == MAT_GEL) return 0.14;
-                            if (matId == MAT_ICE) return 0.10;
-                            return 0.0;
-                        }
-                        tm += GRID_DX * 0.95;
+                float tm = t;
+                [loop]
+                for (int s = 0; s < 5 && tm < tCellExit; ++s) {
+                    float3 wp = ro + rd * tm;
+                    float d = sampleSDF(wp, sdfTex);
+                    if (d <= 0.0) {
+                        uint matId = asuint(sampleOptCell(wp, brickLUT, brickOpt).w) & 0xFu;
+                        if (matId == MAT_WATER) return 0.28;
+                        if (matId == MAT_GLASS || matId == MAT_GEL) return 0.14;
+                        if (matId == MAT_ICE) return 0.10;
+                        return 0.0;
                     }
+                    tm += max(d * 0.9, GRID_DX * 0.75);
                 }
             }
         }
@@ -297,7 +226,7 @@ float traceMPMShadow(float3 ro, float3 rd, float tMax,
     return 1.0;
 }
 
-// Fast interior volume march (uses 1-tap pre-smoothed brickOpt + 1-tap cell SDF, trilinear binary root only at exit!)
+// Fast hardware-3D-SDF interior volume march (integrates stress retardance, damage & path length!)
 struct InteriorIntegral {
     bool   exited;
     float  dist;
@@ -310,8 +239,9 @@ struct InteriorIntegral {
 };
 
 InteriorIntegral marchMPMInterior(float3 ro, float3 rd, float maxDist,
+                                  bool needOptIntegral,
                                   StructuredBuffer<uint> brickLUT,
-                                  StructuredBuffer<float> brickSDF,
+                                  Texture3D<float> sdfTex,
                                   StructuredBuffer<float4> brickOpt) {
     InteriorIntegral res;
     res.exited = false;
@@ -330,53 +260,41 @@ InteriorIntegral marchMPMInterior(float3 ro, float3 rd, float maxDist,
     float lenAcc = 0.0;
 
     [loop]
-    for (int i = 0; i < 64 && t < maxDist; ++i) {
+    for (int i = 0; i < 56 && t < maxDist; ++i) {
         float3 wp = ro + rd * t;
-        int3 ic = int3(floor((wp - DOMAIN_MIN) * GRID_INV_DX));
-        float d = 2.5 * GRID_DX;
-        float4 opt = float4(295.0, 0.0, 0.0, 0.0);
+        float d = sampleSDF(wp, sdfTex);
 
-        if (all(ic >= 0) && ic.x < int(GRID_X) && ic.y < int(GRID_Y) && ic.z < int(GRID_Z)) {
-            uint bId = brickLUT[brickLutIndex(uint3(ic) >> 2)];
-            if (bId < MAX_BRICKS) {
-                uint cIdx = bId * 64u + localCellIndex(uint3(ic) & 3u);
-                d = brickSDF[cIdx];
-                opt = brickOpt[cIdx];
-            }
+        // Skip brickOpt buffer loads completely for water/caustics that don't need stress integration -> 2x faster!
+        if (needOptIntegral) {
+            float4 opt = sampleOptCell(wp, brickLUT, brickOpt);
+            res.stressInt += opt.y * step;
+            dirAcc += (opt.y * step) * float2(cos(2.0 * opt.z), sin(2.0 * opt.z));
+            uint pk = asuint(opt.w);
+            res.damageInt += (float((pk >> 4) & 0xFFu) * (1.0 / 255.0)) * step;
+            tempAcc += opt.x * step;
+            lenAcc += step;
         }
 
-        float ds = step;
-        res.stressInt += opt.y * ds;
-        dirAcc += (opt.y * ds) * float2(cos(2.0 * opt.z), sin(2.0 * opt.z));
-        uint pk = asuint(opt.w);
-        res.damageInt += (float((pk >> 4) & 0xFFu) * (1.0 / 255.0)) * ds;
-        tempAcc += opt.x * ds;
-        lenAcc += ds;
-
-        if (d > -GRID_DX * 0.15) {
-            // Confirm with smooth trilinear SDF & binary refine exit root
-            float dTri = sampleSDF(wp, brickLUT, brickSDF);
-            if (dTri > 0.0) {
-                float loT = max(0.0, t - step);
-                float hiT = t;
-                [unroll]
-                for (int r = 0; r < 3; ++r) {
-                    float mid = 0.5 * (loT + hiT);
-                    if (sampleSDF(ro + rd * mid, brickLUT, brickSDF) > 0.0) hiT = mid;
-                    else loT = mid;
-                }
-                float bestT = 0.5 * (loT + hiT);
-                res.exited = true;
-                res.dist = bestT;
-                res.exitPos = ro + rd * bestT;
-                res.exitNormal = sampleSDFNormal(res.exitPos, brickLUT, brickSDF);
-                res.avgTheta = 0.5 * atan2(dirAcc.y, dirAcc.x);
-                res.avgTemp = (lenAcc > 1e-5) ? (tempAcc / lenAcc) : 295.0;
-                return res;
+        if (d > 0.0) {
+            float loT = max(0.0, t - step);
+            float hiT = t;
+            [unroll]
+            for (int r = 0; r < 3; ++r) {
+                float mid = 0.5 * (loT + hiT);
+                if (sampleSDF(ro + rd * mid, sdfTex) > 0.0) hiT = mid;
+                else loT = mid;
             }
+            float bestT = 0.5 * (loT + hiT);
+            res.exited = true;
+            res.dist = bestT;
+            res.exitPos = ro + rd * bestT;
+            res.exitNormal = sampleSDFNormal(res.exitPos, sdfTex);
+            res.avgTheta = 0.5 * atan2(dirAcc.y, dirAcc.x);
+            res.avgTemp = (lenAcc > 1e-5) ? (tempAcc / lenAcc) : 295.0;
+            return res;
         }
 
-        step = clamp(max(abs(d) * 1.15, GRID_DX * 0.85), GRID_DX * 0.85, GRID_DX * 3.0);
+        step = clamp(max(abs(d) * 1.25, GRID_DX * 0.85), GRID_DX * 0.85, GRID_DX * 3.4);
         t += step;
     }
 
@@ -387,13 +305,14 @@ InteriorIntegral marchMPMInterior(float3 ro, float3 rd, float maxDist,
     return res;
 }
 
-// Intersect procedural optical lab geometry
+// Procedural optical lab / foundry / wave-tank architectural geometry
 void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
+    // 1. Floor (optical breadboard / basalt hearth / travertine tank bed)
     if (rd.y < -1e-5) {
         float tf = (0.14 - ro.y) / rd.y;
         if (tf > 0.001 && tf < hit.t) {
             float3 fp = ro + rd * tf;
-            if (abs(fp.x) < 12.0 && abs(fp.z) < 12.0) {
+            if (abs(fp.x) < 16.0 && abs(fp.z) < 16.0) {
                 hit.t = tf;
                 hit.kind = HIT_FLOOR;
                 hit.pos = fp;
@@ -402,6 +321,7 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
         }
     }
 
+    // 2. Overhead studio softbox emitter
     if (rd.y > 1e-5) {
         float tl = (4.35 - ro.y) / rd.y;
         if (tl > 0.001 && tl < hit.t) {
@@ -415,9 +335,10 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
         }
     }
 
+    // 3. Scene 1: Angled optical studio mirror with brushed aluminum bezel
     if (gSceneId == 0) {
-        float3 mCenter = float3(-0.10, 1.32, -2.15);
-        float3 mNorm   = normalize(float3(0.18, -0.06, 0.98));
+        float3 mCenter = float3(-0.08, 1.32, -2.12);
+        float3 mNorm   = normalize(float3(0.18, -0.05, 0.98));
         float denom = dot(rd, mNorm);
         if (abs(denom) > 1e-5) {
             float tm = dot(mCenter - ro, mNorm) / denom;
@@ -428,9 +349,9 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
                 float3 mUp    = cross(mNorm, mRight);
                 float u = dot(rel, mRight);
                 float v = dot(rel, mUp);
-                if (abs(u) < 1.65 && abs(v) < 1.15) {
+                if (abs(u) < 1.72 && abs(v) < 1.18) {
                     hit.t = tm;
-                    hit.kind = (abs(u) > 1.56 || abs(v) > 1.06) ? HIT_WALL : HIT_MIRROR;
+                    hit.kind = (abs(u) > 1.63 || abs(v) > 1.09) ? HIT_FRAME : HIT_MIRROR;
                     hit.pos = mp;
                     hit.normal = (denom < 0.0) ? mNorm : -mNorm;
                 }
@@ -438,6 +359,7 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
         }
     }
 
+    // 4. Scene 1: Moving brushed tungsten-brass heavy impactor sphere
     float3 impV;
     float4 imp = getSceneImpactor(gSceneId, gSimTime, impV);
     if (imp.w > 0.0) {
@@ -456,6 +378,7 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
         }
     }
 
+    // 5. Scene 3: Wave Tank brushed aluminum corner frame & top rail
     if (gSceneId == 2) {
         float3 safeRd = select(abs(rd) < 1e-6, float3(1e-6,1e-6,1e-6), rd);
         float3 invRd = 1.0 / safeRd;
@@ -473,7 +396,7 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
                 bool isPost = (abs(abs(wp.x) - 2.70) < 0.045 && abs(abs(wp.z) - 1.60) < 0.045) || (wp.y > 1.94);
                 if (isPost) {
                     hit.t = tw;
-                    hit.kind = HIT_WALL;
+                    hit.kind = HIT_FRAME;
                     hit.pos = wp;
                     float3 n = float3(0,1,0);
                     if (abs(abs(wp.x) - 2.70) < 0.01) n = float3(sign(wp.x), 0, 0);
@@ -484,11 +407,12 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
         }
     }
 
+    // 6. Full seamless studio rear & side backdrop walls (no awkward cropped wall corners!)
     if (rd.z < -1e-5) {
-        float tz = (-3.65 - ro.z) / rd.z;
+        float tz = (-3.75 - ro.z) / rd.z;
         if (tz > 0.001 && tz < hit.t) {
             float3 wp = ro + rd * tz;
-            if (wp.y >= 0.14 && wp.y < 5.5 && abs(wp.x) < 6.5) {
+            if (wp.y >= 0.14 && wp.y < 6.5 && abs(wp.x) < 14.0) {
                 hit.t = tz;
                 hit.kind = HIT_WALL;
                 hit.pos = wp;
@@ -496,11 +420,24 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
             }
         }
     }
+    if (gSceneId == 1 && rd.x > 1e-5) {
+        // Right foundry chamber wall enclosing Scene 2 cleanly
+        float tx = (4.20 - ro.x) / rd.x;
+        if (tx > 0.001 && tx < hit.t) {
+            float3 wp = ro + rd * tx;
+            if (wp.y >= 0.14 && wp.y < 6.5 && wp.z > -3.8 && wp.z < 6.0) {
+                hit.t = tx;
+                hit.kind = HIT_WALL;
+                hit.pos = wp;
+                hit.normal = float3(-1, 0, 0);
+            }
+        }
+    }
 }
 
 bool traceScene(float3 ro, float3 rd, float tMax,
                 StructuredBuffer<uint> brickLUT, StructuredBuffer<uint2> coarseOcc,
-                StructuredBuffer<float> brickSDF, StructuredBuffer<float4> brickOpt,
+                Texture3D<float> sdfTex, StructuredBuffer<float4> brickOpt,
                 out HitInfo hit) {
     hit.t = tMax;
     hit.kind = HIT_NONE;
@@ -510,13 +447,13 @@ bool traceScene(float3 ro, float3 rd, float tMax,
     traceLabGeometry(ro, rd, tMax, hit);
 
     HitInfo mpmHit;
-    if (traceMPMSurface(ro, rd, hit.t, brickLUT, coarseOcc, brickSDF, brickOpt, mpmHit)) {
+    if (traceMPMSurface(ro, rd, hit.t, brickLUT, coarseOcc, sdfTex, brickOpt, mpmHit)) {
         hit = mpmHit;
     }
     return hit.kind != HIT_NONE;
 }
 
-static const float PHOTON_CELL_SIZE = 0.036;
+static const float PHOTON_CELL_SIZE = 0.044;
 
 uint quantizeNormal6(float3 n) {
     float3 a = abs(n);

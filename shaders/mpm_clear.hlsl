@@ -71,9 +71,11 @@ void main(uint3 dtid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gtid : 
         if (bId >= MAX_BRICKS) return;
         uint cellIdx = bId * 64u + gtid;
         gMassMom[cellIdx] = int4(0, 0, 0, 0);
-        gAux[cellIdx]     = int4(0, 0, 0, 0);
-        gMat0[cellIdx]    = int4(0, 0, 0, 0);
-        gMat1[cellIdx]    = int4(0, 0, 0, 0);
+        if (gPush.u1 != 0u) {
+            gAux[cellIdx]  = int4(0, 0, 0, 0);
+            gMat0[cellIdx] = int4(0, 0, 0, 0);
+            gMat1[cellIdx] = int4(0, 0, 0, 0);
+        }
         return;
     }
 }

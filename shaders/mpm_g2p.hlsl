@@ -27,6 +27,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     ParticleMech mech = gMech[p];
 
     float dt = gPush.f0;
+    bool doThermal = (gPush.u0 != 0u);
     float3 gp = (pos - DOMAIN_MIN) * GRID_INV_DX;
     int3 base = clamp(int3(floor(gp - 0.5)), int3(2, 2, 2), int3(GRID_X - 5, GRID_Y - 5, GRID_Z - 5));
     float3 fx = gp - float3(base);
@@ -66,9 +67,11 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                 newC[1] += s * gv.y * dpos;
                 newC[2] += s * gv.z * dpos;
 
-                float gT = asfloat(gAux[cIdx].x);
-                newTemp += w * gT;
-                wTempSum += w;
+                if (doThermal) {
+                    float gT = asfloat(gAux[cIdx].x);
+                    newTemp += w * gT;
+                    wTempSum += w;
+                }
             }
         }
     }
@@ -80,8 +83,9 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     pos = clamp(pos, bMin + GRID_DX * 0.5, bMax - GRID_DX * 0.5);
 
     float oldTemp = vt.w;
-    float temp = (wTempSum > 1e-4) ? (newTemp / wTempSum) : oldTemp;
-    float dTdt = (temp - oldTemp) / max(dt, 1e-5);
+    float temp = (doThermal && wTempSum > 1e-4) ? (newTemp / wTempSum) : oldTemp;
+    float dtPhase = dt * 4.0;
+    float dTdt = doThermal ? ((temp - oldTemp) / max(dtPhase, 1e-5)) : 0.0;
 
     // Update deformation gradient F = (I + dt * C) * F
     float3x3 F = float3x3(mech.f0.xyz, mech.f1.xyz, mech.f2.xyz);
@@ -107,17 +111,19 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         damage = 0.0;
 
         // Freezing transition: Water -> Glacial Ice below 270 K
-        if (temp < 270.0) {
-            phase += dt * 0.85 * saturate((270.0 - temp) / 35.0);
-            if (phase >= 1.0) {
-                matId = MAT_ICE;
-                phase = 0.0;
-                Jp = 1.0;
-                F = float3x3(1,0,0, 0,1,0, 0,0,1);
-                mass = 0.92 * mech.c2.w;
+        if (doThermal) {
+            if (temp < 270.0) {
+                phase += dtPhase * 0.85 * saturate((270.0 - temp) / 35.0);
+                if (phase >= 1.0) {
+                    matId = MAT_ICE;
+                    phase = 0.0;
+                    Jp = 1.0;
+                    F = float3x3(1,0,0, 0,1,0, 0,0,1);
+                    mass = 0.92 * mech.c2.w;
+                }
+            } else {
+                phase = max(0.0, phase - dtPhase * 0.5);
             }
-        } else {
-            phase = max(0.0, phase - dt * 0.5);
         }
     } else if (matId == MAT_SNOW) {
         // Stomakhin snow SVD singular-value clamping
@@ -131,8 +137,8 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         F = mul(mul(U, float3x3(Sc.x, 0, 0, 0, Sc.y, 0, 0, 0, Sc.z)), transpose(V));
 
         // Melting: Snow -> Water above 276 K
-        if (temp > 276.0) {
-            phase += dt * 1.4 * saturate((temp - 276.0) / 80.0);
+        if (doThermal && temp > 276.0) {
+            phase += dtPhase * 1.4 * saturate((temp - 276.0) / 80.0);
             if (phase >= 1.0) {
                 matId = MAT_WATER;
                 phase = 0.0;
@@ -142,7 +148,6 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             }
         }
     } else if (matId == MAT_ICE) {
-        // Slight plastic relaxation for heavily fractured ice shards
         if (damage > 0.75) {
             float3x3 U, V; float3 S;
             svd3(F, U, S, V);
@@ -150,9 +155,8 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             F = lerp(F, R, saturate(dt * 12.0));
         }
 
-        // Melting: Glacial Ice -> Clear Water above 276 K (fast under 1500 K molten glass or Torch!)
-        if (temp > 276.0) {
-            phase += dt * 1.6 * saturate((temp - 276.0) / 110.0);
+        if (doThermal && temp > 276.0) {
+            phase += dtPhase * 1.6 * saturate((temp - 276.0) / 110.0);
             if (phase >= 1.0) {
                 matId = MAT_WATER;
                 phase = 0.0;
@@ -163,7 +167,6 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             }
         }
     } else if (matId == MAT_GLASS) {
-        // Fractured glass shards relax elastic stretch toward pure rigid rotation so broken shards bounce cleanly
         if (damage > 0.80) {
             float3x3 U, V; float3 S;
             svd3(F, U, S, V);
@@ -171,9 +174,8 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             F = lerp(F, R, saturate(dt * 18.0));
         }
 
-        // Remelt: Glass -> Molten Glass if heated by Thermal Torch above 1150 K
-        if (temp > 1150.0) {
-            phase += dt * 1.2 * saturate((temp - 1150.0) / 250.0);
+        if (doThermal && temp > 1150.0) {
+            phase += dtPhase * 1.2 * saturate((temp - 1150.0) / 250.0);
             if (phase >= 1.0) {
                 matId = MAT_MOLTEN;
                 phase = 0.0;
@@ -182,13 +184,11 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             }
         }
     } else if (matId == MAT_GEL) {
-        // Clamp extreme singular values for indestructible hyperelastic photoelastic gel
         float3x3 U, V; float3 S;
         svd3(F, U, S, V);
         float3 Sc = clamp(S, float3(0.40, 0.40, 0.40), float3(2.4, 2.4, 2.4));
         F = mul(mul(U, float3x3(Sc.x, 0, 0, 0, Sc.y, 0, 0, 0, Sc.z)), transpose(V));
     } else {
-        // MAT_MOLTEN: Viscoplastic relaxation (liquid at 1550 K, stiffens as it cools)
         float3x3 U, V; float3 S;
         svd3(F, U, S, V);
         float Jm = clamp(S.x * S.y * S.z, 0.72, 1.35);
@@ -197,13 +197,11 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         float flowRate = lerp(1.5, 22.0, saturate((temp - 880.0) / 650.0));
         F = lerp(F, cbrtJm * R, saturate(dt * flowRate));
 
-        // Quenching: Molten Glass -> Solid Refractive Glass / Obsidian below 960 K!
-        if (temp < 960.0) {
-            phase += dt * 1.8 * saturate((960.0 - temp) / 180.0);
+        if (doThermal && temp < 960.0) {
+            phase += dtPhase * 1.8 * saturate((960.0 - temp) / 180.0);
             if (phase >= 1.0) {
                 matId = MAT_GLASS;
                 phase = 0.0;
-                // Thermal shock from rapid water/ice quenching injects authentic crack damage!
                 float quenchShock = saturate((-dTdt - 120.0) / 600.0);
                 damage = max(damage, quenchShock * 0.75);
                 F = float3x3(1,0,0, 0,1,0, 0,0,1);
