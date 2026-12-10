@@ -1,0 +1,13 @@
+build/
+tools/
+renders/
+dist/
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dxil
+*.spv
+.vs/
