@@ -6,17 +6,28 @@
 #include <memory>
 #include <string>
 
+enum GpuTimerPass : uint32_t {
+    PASS_TOTAL   = 0,
+    PASS_MPM     = 1,
+    PASS_SDF     = 2,
+    PASS_CAUSTIC = 3,
+    PASS_PT      = 4,
+    PASS_DENOISE = 5,
+    PASS_POST    = 6,
+    PASS_COUNT   = 7
+};
+
 struct AppConfig {
-    BackendType backend       = BackendType::DX12;
-    uint32_t    width         = 1920;
-    uint32_t    height        = 1080;
-    uint32_t    sceneId       = SCENE_SHATTER_LAB;
-    uint32_t    particleCount = DEFAULT_PARTICLES;
-    uint32_t    benchmarkFrames = 0; // >0 runs headless benchmark and exits
-    bool        captureMode   = false;
-    bool        smokeTest     = false;
-    bool        vsync         = false;
-    std::string shaderDir     = "build";
+    BackendType backend         = BackendType::DX12;
+    uint32_t    width           = 1920;
+    uint32_t    height          = 1080;
+    uint32_t    sceneId         = SCENE_SHATTER_LAB;
+    uint32_t    particleCount   = DEFAULT_PARTICLES;
+    uint32_t    benchmarkFrames = 0;
+    bool        captureMode     = false;
+    bool        smokeTest       = false;
+    bool        vsync           = false;
+    std::string shaderDir       = "build";
 };
 
 struct InputState {
@@ -54,16 +65,56 @@ private:
     void destroyResolutionTargets();
     void resetScene(uint32_t sceneId);
     void updateFrameUniforms(float dtSec);
+    void recordSceneReset();
+    void recordMpmSubstep(float dtSub, bool fullOptical);
 
     AppConfig m_cfg{};
     std::unique_ptr<GpuDevice> m_gpu;
     Camera m_cam{};
 
-    // Buffers & textures
-    BufferHandle  m_frameUbo{};
-    BufferHandle  m_countersBuf{};
+    // Uniforms & counters
+    BufferHandle m_frameUbo{};
+    BufferHandle m_countersBuf{};
+
+    // SoA Particle buffers
+    BufferHandle m_pPosMass{};
+    BufferHandle m_pVelTemp{};
+    BufferHandle m_pMech{};
+    BufferHandle m_pHomeBrick{};
+    BufferHandle m_sortedIdx{};
+
+    // Sparse brick grid & hash buffers
+    BufferHandle m_brickHashKeys{};
+    BufferHandle m_brickLUT{};
+    BufferHandle m_brickCoords{};
+    BufferHandle m_brickMeta{};
+    BufferHandle m_blockSums{};
+    BufferHandle m_tileList{};
+    BufferHandle m_coarseOcc{};
+    BufferHandle m_emissiveList{};
+
+    // Sparse brick cell buffers (MAX_BRICKS * 64)
+    BufferHandle m_brickMassMom{};
+    BufferHandle m_brickAux{};
+    BufferHandle m_brickMat0{};
+    BufferHandle m_brickMat1{};
+
+    // Textures
     TextureHandle m_presentTex{};
-    PipelineHandle m_smokePipe{};
+
+    // Compute pipelines
+    PipelineHandle m_pipeSceneGen{};
+    PipelineHandle m_pipeClear{};
+    PipelineHandle m_pipeAllocBricks{};
+    PipelineHandle m_pipeCountBricks{};
+    PipelineHandle m_pipePrefix{};
+    PipelineHandle m_pipeScatter{};
+    PipelineHandle m_pipeP2GInner{};
+    PipelineHandle m_pipeP2G{};
+    PipelineHandle m_pipeGridOp{};
+    PipelineHandle m_pipeGridThermal{};
+    PipelineHandle m_pipeG2P{};
+    PipelineHandle m_pipePreview{};
 
     // Simulation & UI state
     uint32_t m_width = 1920;
@@ -74,19 +125,26 @@ private:
     uint32_t m_toolId = TOOL_BLAST;
     uint32_t m_toolMat = MAT_GLASS;
     uint32_t m_diagMode = 0;
-    float    m_toolRadius = 0.45f;
-    float    m_sunAzimuth = 0.65f;
-    float    m_sunElevation = 0.72f;
-    float    m_simTime = 0.0f;
-    float    m_exposure = 1.0f;
-    float    m_fpsSmooth = 60.0f;
-    float    m_frameMsSmooth = 16.6f;
+    uint32_t m_brushCursor = 0;
+
+    float m_toolRadius = 0.45f;
+    float m_sunAzimuth = 0.62f;
+    float m_sunElevation = 0.68f;
+    float m_simTime = 0.0f;
+    float m_exposure = 1.0f;
+    float m_fpsSmooth = 60.0f;
+    float m_frameMsSmooth = 16.6f;
+
+    Vec3  m_toolWorldPos{0.0f, 1.0f, 0.0f};
+    Vec3  m_toolRayDir{0.0f, 0.0f, -1.0f};
+    bool  m_toolActive = false;
 
     bool m_polarizer = false;
     bool m_zeroG = false;
     bool m_paused = false;
     bool m_showHud = true;
     bool m_resetAccum = true;
+    bool m_needSceneReset = true;
     bool m_quit = false;
     bool m_toggleFullscreen = false;
     uint32_t m_screenshotCounter = 0;

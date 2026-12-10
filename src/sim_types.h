@@ -154,3 +154,13 @@ struct GpuCounters {
     uint32_t pad[17];
 };
 static_assert(sizeof(GpuCounters) == 128, "GpuCounters must be 128 bytes");
+
+struct ParticleMech {
+    float f0[4]; // F row 0, w = damage [0..1]
+    float f1[4]; // F row 1, w = Jp (plastic volume ratio)
+    float f2[4]; // F row 2, w = asfloat(matFlags)
+    float c0[4]; // C row 0, w = stressDiff (sigma1 - sigma2)
+    float c1[4]; // C row 1, w = phaseProgress [0..1]
+    float c2[4]; // C row 2, w = restVol (V0)
+};
+static_assert(sizeof(ParticleMech) == 96, "ParticleMech must be 96 bytes");
