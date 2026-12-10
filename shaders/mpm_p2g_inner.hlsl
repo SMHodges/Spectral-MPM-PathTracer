@@ -1,7 +1,7 @@
 #include "mpm_stress.hlsli"
 
-// Fast inner-substep tiled P2G: only 4.3 KB shared memory (mass + momentum + temp) -> max SM occupancy!
-// Dispatched indirectly over totalTiles for inner physics substeps; final substep uses mpm_p2g.hlsl.
+// Ultra-lean inner-substep tiled P2G: only 3.4 KB shared memory (mass + momentum only!) -> peak SM occupancy.
+// Final substep of frame runs mpm_p2g.hlsl to scatter temperature, Cauchy stress, material weights, and damage.
 
 StructuredBuffer<float4>       gPosMass   : register(t0);
 StructuredBuffer<float4>       gVelTemp   : register(t1);
@@ -11,13 +11,11 @@ StructuredBuffer<uint>         gBrickLUT  : register(t4);
 
 RWStructuredBuffer<ParticleMech> gMech    : register(u0);
 RWStructuredBuffer<int4>         gMassMom : register(u1);
-RWStructuredBuffer<int4>         gAux     : register(u2);
 
 groupshared int gsMomX[216];
 groupshared int gsMomY[216];
 groupshared int gsMomZ[216];
 groupshared int gsMass[216];
-groupshared int gsTemp[216];
 
 [numthreads(128, 1, 1)]
 void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
@@ -27,7 +25,7 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
     uint3 homeCoord = unpackBrickCoord(tile.w);
 
     for (uint s = tid; s < 216u; s += 128u) {
-        gsMomX[s] = 0; gsMomY[s] = 0; gsMomZ[s] = 0; gsMass[s] = 0; gsTemp[s] = 0;
+        gsMomX[s] = 0; gsMomY[s] = 0; gsMomZ[s] = 0; gsMass[s] = 0;
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -89,13 +87,11 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
                     float w = W[ox].x * W[oy].y * W[oz].z;
                     float3 dpos = (float3(ox, oy, oz) - fx) * GRID_DX;
                     float3 mom = w * (mass * vel + mul(affine, dpos));
-                    float wm = w * mass;
 
-                    InterlockedAdd(gsMass[sIdx], clampFixed(wm * FP_MASS, 8000000.0));
+                    InterlockedAdd(gsMass[sIdx], clampFixed(w * mass * FP_MASS, 8000000.0));
                     InterlockedAdd(gsMomX[sIdx], clampFixed(mom.x * FP_MOM, 8000000.0));
                     InterlockedAdd(gsMomY[sIdx], clampFixed(mom.y * FP_MOM, 8000000.0));
                     InterlockedAdd(gsMomZ[sIdx], clampFixed(mom.z * FP_MOM, 8000000.0));
-                    InterlockedAdd(gsTemp[sIdx], clampFixed(wm * temp * FP_TEMP, 8000000.0));
                 }
             }
         }
@@ -121,6 +117,5 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
         InterlockedAdd(gMassMom[cellIdx].y, gsMomY[s]);
         InterlockedAdd(gMassMom[cellIdx].z, gsMomZ[s]);
         InterlockedAdd(gMassMom[cellIdx].w, m);
-        InterlockedAdd(gAux[cellIdx].x, gsTemp[s]);
     }
 }

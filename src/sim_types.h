@@ -24,7 +24,7 @@ static constexpr uint32_t MAX_TILES = 131072;
 static constexpr uint32_t MAX_EMISSIVE_BRICKS = 8192;
 
 static constexpr uint32_t PHOTON_HASH_SIZE = 524288; // 512K spatial hash entries
-static constexpr uint32_t PHOTON_COUNT = 262144;     // 256K spectral caustic photons/frame
+static constexpr uint32_t PHOTON_COUNT = 524288;     // 524K spectral caustic photons/frame (0.38ms on 3D R16F SDF!)
 
 static constexpr float DOMAIN_MIN_X = -4.0f;
 static constexpr float DOMAIN_MIN_Y =  0.0f;

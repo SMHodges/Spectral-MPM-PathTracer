@@ -60,7 +60,7 @@ void svd3(float3x3 F, out float3x3 U, out float3 S, out float3x3 V) {
     float3 v2 = float3(0.0, 0.0, 1.0);
 
     [unroll]
-    for (int sweep = 0; sweep < 5; ++sweep) {
+    for (int sweep = 0; sweep < 3; ++sweep) {
         jacobiStep(a00, a11, a01, a02, a12, v0, v1);
         jacobiStep(a00, a22, a02, a01, a12, v0, v2);
         jacobiStep(a11, a22, a12, a01, a02, v1, v2);

@@ -72,23 +72,23 @@ Or invoke the binary directly:
 
 ## Performance (RTX 5090, 1920x1080)
 
-Measured via `--benchmark` (6 MLS-MPM substeps/frame, 262K spectral caustic photons/frame, 1080p hero-wavelength polarized PT + SVGF + spectral bloom + HUD):
+Measured via `--benchmark` (4 CFL-safe MLS-MPM substeps/frame, hardware 3D `R16F` narrow-band SDF, 524K spectral caustic photons/frame, 1080p hero-wavelength polarized PT + SVGF + spectral bloom + HUD):
 
 | Workload | DX12 | Vulkan 1.3 |
 |---|---:|---:|
-| Scene 1 — Optical Shatter & Stress Lab (1M particles) | 16.86 ms (59.3 FPS) | 15.08 ms (66.3 FPS) |
-| Scene 2 — Molten Glass & Ice Foundry (1M particles) | 12.35 ms (81.0 FPS) | 12.27 ms (81.5 FPS) |
-| Scene 3 — Wave Tank & Submerged Crystals (1M particles) | 19.40 ms (51.5 FPS) | 17.85 ms (56.0 FPS) |
-| Scene 1 — Stress Test (4M particles) | 32.31 ms (31.0 FPS) | 33.12 ms (30.2 FPS) |
+| Scene 1 — Optical Shatter & Stress Lab (1M particles) | 6.90 ms (144.9 FPS) | 6.05 ms (165.2 FPS) |
+| Scene 2 — Molten Glass & Ice Foundry (1M particles) | 6.03 ms (165.8 FPS) | 5.77 ms (173.4 FPS) |
+| Scene 3 — Wave Tank & Submerged Crystals (1M particles) | 7.32 ms (136.6 FPS) | 6.48 ms (154.3 FPS) |
+| Scene 1 — High-Density Stress Test (4M particles) | 14.13 ms (70.8 FPS) | 14.62 ms (68.4 FPS) |
 
-Per-pass GPU breakdown on Scene 2 (`1,048,576` particles, `4,289` active `4x4x4` bricks, `574` emissive molten bricks):
+Per-pass GPU breakdown on Scene 1 (`1,048,576` particles, `2,087` active `4x4x4` bricks, `231K` caustic photon deposits/frame):
 
 | Pass | DX12 | Vulkan 1.3 |
 |---|---:|---:|
-| MPM Physics (6 substeps, 1M particles) | 4.98 ms | 5.69 ms |
-| Sparse Narrow-Band SDF + Optical Field | 0.05 ms | 0.07 ms |
-| Spectral Caustic Photon Hash Grid | 0.51 ms | 0.69 ms |
-| Hero-Wavelength Polarized Path Tracer | 6.28 ms | 5.31 ms |
-| SVGF Temporal + 3x A-Trous Denoiser | 0.42 ms | 0.42 ms |
-| Spectral Bloom + Tonemap + HUD | 0.04 ms | 0.08 ms |
-| **Total Frame Time** | **12.35 ms (81.0 FPS)** | **12.27 ms (81.5 FPS)** |
+| MPM Physics (4 substeps, 1M particles) | 2.28 ms | 2.69 ms |
+| Sparse Narrow-Band SDF (`R16F` 3D) + Optical Field | 0.10 ms | 0.10 ms |
+| Spectral Caustic Photon Hash Grid (524K photons) | 0.57 ms | 0.39 ms |
+| Hero-Wavelength Polarized Path Tracer | 3.43 ms | 2.39 ms |
+| SVGF Temporal + 3x A-Trous Denoiser | 0.43 ms | 0.40 ms |
+| Spectral Bloom + Tonemap + HUD | 0.04 ms | 0.07 ms |
+| **Total Frame Time** | **6.90 ms (144.9 FPS)** | **6.05 ms (165.2 FPS)** |

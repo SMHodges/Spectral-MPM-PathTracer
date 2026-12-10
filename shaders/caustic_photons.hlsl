@@ -7,9 +7,9 @@
 
 StructuredBuffer<uint>   gBrickLUT     : register(t0);
 StructuredBuffer<uint2>  gCoarseOcc    : register(t1);
-StructuredBuffer<float>  gBrickSDF     : register(t2);
 StructuredBuffer<float4> gBrickOpt     : register(t3);
 StructuredBuffer<uint4>  gEmissiveList : register(t4);
+Texture3D<float>         gSdfTex       : register(t16);
 
 RWStructuredBuffer<uint>   gPhotonKeys : register(u0);
 RWStructuredBuffer<int4>   gPhotonCurr : register(u1);
@@ -130,13 +130,13 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     uint emissiveCount = min(gCounters.Load(CNT_EMISSIVE_BRICKS), MAX_EMISSIVE_BRICKS);
     float lightPick = rand01(rng);
 
-    if (gSceneId == 0 && lightPick < 0.42) {
-        // Focused collimated optical lab beam aimed right into the tall flint glass prism -> dazzling rainbow dispersion!
-        float3 target = float3(0.35 + (rand01(rng) - 0.5) * 1.15, 0.90 + (rand01(rng) - 0.5) * 1.10, (rand01(rng) - 0.5) * 0.95);
+    if (gSceneId == 0 && lightPick < 0.48) {
+        // Intense collimated optical bench beam aimed tightly into the flint prism -> crisp vivid rainbow spectrum fan!
+        float3 target = float3(0.42 + (rand01(rng) - 0.5) * 0.92, 0.92 + (rand01(rng) - 0.5) * 1.05, (rand01(rng) - 0.5) * 0.78);
         float3 src = gSpotPos.xyz;
         rd = normalize(target - src);
         ro = src;
-        power = 2.6;
+        power = 3.4;
     } else if (gSceneId == 1 && emissiveCount > 0u && lightPick < 0.35) {
         // Emit continuous warm blackbody XYZ photons from molten-glass bricks (avoids monochromatic speckles!)
         uint eIdx = pcgHash(rng++) % emissiveCount;
@@ -173,9 +173,9 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     bool hadSpecular = false;
 
     [loop]
-    for (int bounce = 0; bounce < 5; ++bounce) {
+    for (int bounce = 0; bounce < 4; ++bounce) {
         HitInfo hit;
-        if (!traceScene(ro, rd, 12.0, gBrickLUT, gCoarseOcc, gBrickSDF, gBrickOpt, hit)) break;
+        if (!traceScene(ro, rd, 12.0, gBrickLUT, gCoarseOcc, gSdfTex, gBrickOpt, hit)) break;
 
         if (hit.kind == HIT_MIRROR) {
             hadSpecular = true;
@@ -221,7 +221,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                 }
 
                 hadSpecular = true;
-                InteriorIntegral inside = marchMPMInterior(hit.pos - n * 0.004, refrIn, 4.0, gBrickLUT, gBrickSDF, gBrickOpt);
+                InteriorIntegral inside = marchMPMInterior(hit.pos - n * 0.004, refrIn, 4.5, false, gBrickLUT, gSdfTex, gBrickOpt);
                 float sigmaA = spectralAbsorptionCoeff(hit.matId, lambda).x;
                 flux *= exp(-sigmaA * inside.dist);
 
