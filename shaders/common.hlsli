@@ -69,6 +69,83 @@ static const float FP_TEMP   = 1024.0;
 static const float FP_STRESS = 8192.0;
 static const float FP_PHOTON = 4096.0;
 
+// Particle mechanical state (96 bytes = 6 float4s, SoA paired with pPosMass & pVelTemp)
+struct ParticleMech {
+    float4 f0; // F row 0, w = damage [0..1]
+    float4 f1; // F row 1, w = Jp (plastic volume ratio)
+    float4 f2; // F row 2, w = asfloat(matFlags)
+    float4 c0; // C row 0, w = stressDiff (sigma1 - sigma2)
+    float4 c1; // C row 1, w = phaseProgress [0..1]
+    float4 c2; // C row 2, w = restVol (V0)
+};
+
+uint packMatFlags(uint matId, uint flawSeed, uint extraFlags) {
+    return (matId & 0xFu) | ((flawSeed & 0xFFFu) << 4) | ((extraFlags & 0xFFFFu) << 16);
+}
+
+uint unpackMatId(uint matFlags) {
+    return matFlags & 0xFu;
+}
+
+float unpackFlawFactor(uint matFlags) {
+    // Returns micro-flaw heterogeneity multiplier in [0.65, 1.35] for realistic crack branching
+    uint s = (matFlags >> 4) & 0xFFFu;
+    return 0.65 + 0.70 * (float(s) / 4095.0);
+}
+
+// Counter byte offsets inside GpuCounters RWByteAddressBuffer
+static const uint CNT_ACTIVE_BRICKS    = 0;
+static const uint CNT_TOTAL_TILES      = 4;
+static const uint CNT_EMISSIVE_BRICKS  = 8;
+static const uint CNT_PHOTON_HITS      = 12;
+static const uint CNT_DISP_BRICKS      = 16; // 3 uints
+static const uint CNT_DISP_TILES       = 28; // 3 uints
+static const uint CNT_DISP_BRICKS64    = 40; // 3 uints
+static const uint CNT_ACTIVE_PARTICLES = 52;
+static const uint CNT_PREV_BRICKS      = 56;
+
+// Scene container / tank bounds helper (used identically by physics collision & ray tracer!)
+void getSceneContainerBounds(uint sceneId, out float3 bMin, out float3 bMax) {
+    if (sceneId == 2) {
+        // Scene 3: Wave Tank & Submerged Crystal Caustics (glass aquarium walls)
+        bMin = float3(-2.65, 0.14, -1.55);
+        bMax = float3( 2.65, 4.40,  1.55);
+    } else if (sceneId == 1) {
+        // Scene 2: Molten Glass & Ice Foundry (hearth basin)
+        bMin = float3(-2.80, 0.14, -2.20);
+        bMax = float3( 2.80, 4.50,  2.20);
+    } else {
+        // Scene 1: Optical Shatter & Stress Lab (stone optical table)
+        bMin = float3(-3.20, 0.14, -2.40);
+        bMax = float3( 3.20, 4.50,  2.40);
+    }
+}
+
+// Scene 1 moving heavy impactor sphere (strikes the glass prism cleanly!)
+float4 getSceneImpactor(uint sceneId, float simTime, out float3 vel) {
+    vel = float3(0, 0, 0);
+    if (sceneId != 0) return float4(0, -100, 0, 0);
+    float t0 = 0.08;
+    float r = 0.24;
+    if (simTime < t0) {
+        return float4(2.10, 1.02, 0.0, r);
+    }
+    float t = simTime - t0;
+    float dur = 0.30;
+    if (t < dur) {
+        float x = 2.10 - 6.6 * t;
+        vel = float3(-6.6, 0.0, 0.0);
+        return float4(x, 1.02, 0.0, r);
+    }
+    float t2 = t - dur;
+    float vx = -6.6 * exp(-t2 * 5.0);
+    float x = (2.10 - 6.6 * dur) + (6.6 / 5.0) * (exp(-t2 * 5.0) - 1.0);
+    float y = max(0.14 + r, 1.02 - 0.5 * 8.0 * t2 * t2);
+    float vy = (y > 0.14 + r) ? (-8.0 * t2) : 0.0;
+    vel = float3(vx, vy, 0.0);
+    return float4(max(x, -2.6), y, 0.0, r);
+}
+
 // 64-byte Push Constants (b0 -> root constants in DX12, push_constant in SPIR-V)
 struct PushConstants {
     uint  u0, u1, u2, u3;
@@ -237,11 +314,11 @@ float blackbodyRadiance(float lambdaNm, float tempK) {
     // c2 = h*c/k_B = 1.438776877e-2 m*K
     float x = 1.438776877e-2 / (l * tempK);
     if (x > 60.0) return 0.0;
-    // Normalize relative to 1500K at 650nm so HDR intensity sits in ~[0, 35]
-    float l5 = (lambdaNm * 0.001);
-    l5 = l5 * l5 * l5 * l5 * l5;
+    float lUm = lambdaNm * 0.001;
+    float l5 = lUm * lUm * lUm * lUm * lUm;
     float rad = 1.0 / (l5 * (exp(x) - 1.0));
-    return rad * 18000.0;
+    // Normalized so 1550 K @ 620nm ~ 11.0 HDR, 1200 K ~ 1.1 (cherry-orange), 1800 K ~ 42 (white-gold)
+    return rad * 2400000.0;
 }
 
 // Spectral reflectance helper from RGB albedo (smooth 3-band spectral upsampling)

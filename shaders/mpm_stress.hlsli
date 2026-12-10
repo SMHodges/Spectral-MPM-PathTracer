@@ -1,0 +1,117 @@
+#ifndef MPM_STRESS_HLSLI
+#define MPM_STRESS_HLSLI
+
+#include "common.hlsli"
+#include "svd3.hlsli"
+
+int clampFixed(float v, float maxAbs) {
+    return int(round(clamp(v, -maxAbs, maxAbs)));
+}
+
+void computeLame(float E, float nu, out float mu, out float lam) {
+    mu  = E / (2.0 * (1.0 + nu));
+    lam = E * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
+}
+
+// Evaluates constitutive model for all 6 coupled thermo-mechanical materials.
+// Outputs PFt = P * F^T, J = det(F), sigmaDiff = (sigma1 - sigma2), and evolves brittle damage in-place.
+void evalConstitutive(uint matId, float flaw, float temp, float dt, float Jp,
+                      float3x3 F, float3x3 C, inout float damage,
+                      out float3x3 PFt, out float J, out float sigmaDiff) {
+    PFt = float3x3(0,0,0, 0,0,0, 0,0,0);
+    J = 1.0;
+    sigmaDiff = 0.0;
+
+    if (matId == MAT_WATER) {
+        // Fast path: weakly compressible Tait EOS liquid (skips 3x3 SVD)
+        float Jw = clamp(Jp, 0.72, 1.30);
+        J = Jw;
+        float invJ = 1.0 / Jw;
+        float pressure = max(0.0, 28.0 * (invJ * invJ * invJ - 1.0));
+        float3x3 symC = 0.5 * (C + transpose(C));
+        PFt = float3x3(-pressure, 0, 0, 0, -pressure, 0, 0, 0, -pressure) + 0.16 * symC;
+        sigmaDiff = pressure * 0.15;
+        return;
+    }
+
+    float3x3 U, V;
+    float3 S;
+    svd3(F, U, S, V);
+
+    float3 Sc = clamp(S, float3(0.30, 0.30, 0.30), float3(3.0, 3.0, 3.0));
+    J = Sc.x * Sc.y * Sc.z;
+    float3x3 R = mul(U, transpose(V));
+    float3x3 Fs = mul(mul(U, float3x3(Sc.x, 0, 0, 0, Sc.y, 0, 0, 0, Sc.z)), transpose(V));
+    float3x3 P = float3x3(0,0,0, 0,0,0, 0,0,0);
+
+    if (matId == MAT_GLASS) {
+        float mu, lam;
+        computeLame(240.0, 0.22, mu, lam);
+
+        float3 sigP = (2.0 * mu * (Sc - 1.0) + lam * (J - 1.0) * (J / Sc)) * (Sc / J);
+        float maxTensile = max(sigP.x, max(sigP.y, sigP.z));
+        float minSig     = min(sigP.x, min(sigP.y, sigP.z));
+        sigmaDiff = maxTensile - minSig;
+
+        float critStress = 12.5 * flaw;
+        if (maxTensile > critStress) {
+            float excess = (maxTensile - critStress) / critStress;
+            damage = saturate(damage + dt * 280.0 * excess + 0.28 * saturate(excess));
+        }
+        if (sigmaDiff > 28.0 * flaw) {
+            damage = saturate(damage + 0.40);
+        }
+
+        float gDeg = (1.0 - damage) * (1.0 - damage);
+        float muEff = mu * lerp(0.10, 1.0, gDeg);
+        float volTerm = (J >= 1.0) ? (lam * (J - 1.0) * gDeg) : (lam * (J - 1.0));
+        P = 2.0 * muEff * (Fs - R) + volTerm * cofactor3(Fs);
+        PFt = mul(P, transpose(Fs));
+    } else if (matId == MAT_ICE) {
+        float mu, lam;
+        computeLame(150.0, 0.28, mu, lam);
+
+        float3 sigP = (2.0 * mu * (Sc - 1.0) + lam * (J - 1.0) * (J / Sc)) * (Sc / J);
+        float maxTensile = max(sigP.x, max(sigP.y, sigP.z));
+        float minSig     = min(sigP.x, min(sigP.y, sigP.z));
+        sigmaDiff = maxTensile - minSig;
+
+        float critIce = 8.5 * flaw;
+        if (maxTensile > critIce) {
+            damage = saturate(damage + 0.35 * saturate((maxTensile - critIce) / critIce));
+        }
+        float gDeg = (1.0 - damage) * (1.0 - damage);
+        float muEff = mu * lerp(0.12, 1.0, gDeg);
+        float volTerm = (J >= 1.0) ? (lam * (J - 1.0) * gDeg) : (lam * (J - 1.0));
+        P = 2.0 * muEff * (Fs - R) + volTerm * cofactor3(Fs);
+        PFt = mul(P, transpose(Fs));
+    } else if (matId == MAT_SNOW) {
+        float hard = exp(clamp(6.0 * (1.0 - Jp), -2.0, 2.0));
+        float mu, lam;
+        computeLame(38.0 * hard, 0.20, mu, lam);
+        P = 2.0 * mu * (Fs - R) + lam * (J - 1.0) * cofactor3(Fs);
+        PFt = mul(P, transpose(Fs));
+        sigmaDiff = abs(Sc.x - Sc.z) * mu * 0.5;
+    } else if (matId == MAT_GEL) {
+        float mu, lam;
+        computeLame(45.0, 0.36, mu, lam);
+        float3x3 FinvT = cofactor3(Fs) * (1.0 / max(J, 0.05));
+        P = mu * (Fs - FinvT) + lam * log(max(J, 0.05)) * FinvT;
+        PFt = mul(P, transpose(Fs));
+
+        float3 sigP = (mu * (Sc * Sc - 1.0) + lam * log(max(J, 0.05))) / max(J, 0.05);
+        sigmaDiff = (max(sigP.x, max(sigP.y, sigP.z)) - min(sigP.x, min(sigP.y, sigP.z)));
+    } else {
+        // MAT_MOLTEN: Thermo-viscoplastic glass-forming fluid
+        float coolFrac = saturate((1550.0 - temp) / 700.0);
+        float visc = lerp(0.55, 6.5, coolFrac * coolFrac);
+        float mu = lerp(2.5, 55.0, coolFrac * coolFrac);
+        float lam = 48.0;
+        float3x3 symC = 0.5 * (C + transpose(C));
+        P = 2.0 * mu * (Fs - R) + lam * (J - 1.0) * cofactor3(Fs);
+        PFt = mul(P, transpose(Fs)) + visc * symC;
+        sigmaDiff = length(float3(PFt[0][1], PFt[0][2], PFt[1][2]));
+    }
+}
+
+#endif
