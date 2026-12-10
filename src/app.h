@@ -67,6 +67,9 @@ private:
     void updateFrameUniforms(float dtSec);
     void recordSceneReset();
     void recordMpmSubstep(float dtSub, bool fullOptical);
+    void recordFieldReconstruct();
+    void recordCaustics();
+    void recordPathTraceAndDenoise();
 
     AppConfig m_cfg{};
     std::unique_ptr<GpuDevice> m_gpu;
@@ -75,6 +78,7 @@ private:
     // Uniforms & counters
     BufferHandle m_frameUbo{};
     BufferHandle m_countersBuf{};
+    BufferHandle m_countersReadback{};
 
     // SoA Particle buffers
     BufferHandle m_pPosMass{};
@@ -98,9 +102,29 @@ private:
     BufferHandle m_brickAux{};
     BufferHandle m_brickMat0{};
     BufferHandle m_brickMat1{};
+    BufferHandle m_brickSDF{};
+    BufferHandle m_brickSDFTmp{};
+    BufferHandle m_brickOpt{};
 
-    // Textures
+    // Caustic photon hash grid buffers
+    BufferHandle m_photonKeys{};
+    BufferHandle m_photonCurr{};
+    BufferHandle m_photonHist{};
+
+    // Resolution-dependent ReSTIR DI reservoirs & render targets
+    BufferHandle  m_resBuf[2]{};
+    TextureHandle m_texRawDiff{};
+    TextureHandle m_texRawSpec{};
+    TextureHandle m_texGBuf0[2]{};
+    TextureHandle m_texGBuf1{};
+    TextureHandle m_texHistDiff[2]{};
+    TextureHandle m_texHistSpec[2]{};
+    TextureHandle m_texAtrousDiff{};
+    TextureHandle m_texAtrousSpec{};
+    TextureHandle m_texMoments[2]{};
+    TextureHandle m_texBloom{};
     TextureHandle m_presentTex{};
+    uint32_t      m_bloomMips = 5;
 
     // Compute pipelines
     PipelineHandle m_pipeSceneGen{};
@@ -114,7 +138,13 @@ private:
     PipelineHandle m_pipeGridOp{};
     PipelineHandle m_pipeGridThermal{};
     PipelineHandle m_pipeG2P{};
-    PipelineHandle m_pipePreview{};
+    PipelineHandle m_pipeFieldRecon{};
+    PipelineHandle m_pipeCaustics{};
+    PipelineHandle m_pipeSpectralPT{};
+    PipelineHandle m_pipeSvgfTemporal{};
+    PipelineHandle m_pipeSvgfAtrous{};
+    PipelineHandle m_pipeBloom{};
+    PipelineHandle m_pipeTonemapHud{};
 
     // Simulation & UI state
     uint32_t m_width = 1920;
@@ -131,7 +161,7 @@ private:
     float m_sunAzimuth = 0.62f;
     float m_sunElevation = 0.68f;
     float m_simTime = 0.0f;
-    float m_exposure = 1.0f;
+    float m_exposure = 1.05f;
     float m_fpsSmooth = 60.0f;
     float m_frameMsSmooth = 16.6f;
 

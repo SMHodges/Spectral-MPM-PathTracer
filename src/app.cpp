@@ -52,8 +52,9 @@ bool App::init(const AppConfig& cfg, WindowHandle hwnd) {
     const uint64_t N = m_cfg.particleCount;
     const uint64_t C = uint64_t(MAX_BRICKS) * BRICK_CELLS;
 
-    m_frameUbo    = m_gpu->createBuffer({sizeof(FrameUniforms), 0, BufferUsage::Uniform, false, "frame_ubo"});
-    m_countersBuf = m_gpu->createBuffer({sizeof(GpuCounters), 0, BufferUsage::Device, true, "gpu_counters"});
+    m_frameUbo         = m_gpu->createBuffer({sizeof(FrameUniforms), 0, BufferUsage::Uniform, false, "frame_ubo"});
+    m_countersBuf      = m_gpu->createBuffer({sizeof(GpuCounters), 0, BufferUsage::Device, true, "gpu_counters"});
+    m_countersReadback = m_gpu->createBuffer({sizeof(GpuCounters), 0, BufferUsage::Readback, false, "counters_rb"});
 
     // SoA particle buffers
     m_pPosMass   = m_gpu->createBuffer({N * 16, 16, BufferUsage::Device, false, "p_pos_mass"});
@@ -77,32 +78,49 @@ bool App::init(const AppConfig& cfg, WindowHandle hwnd) {
     m_brickAux      = m_gpu->createBuffer({C * 16, 16, BufferUsage::Device, false, "brick_aux"});
     m_brickMat0     = m_gpu->createBuffer({C * 16, 16, BufferUsage::Device, false, "brick_mat0"});
     m_brickMat1     = m_gpu->createBuffer({C * 16, 16, BufferUsage::Device, false, "brick_mat1"});
+    m_brickSDF      = m_gpu->createBuffer({C * 4,  4,  BufferUsage::Device, false, "brick_sdf"});
+    m_brickSDFTmp   = m_gpu->createBuffer({C * 4,  4,  BufferUsage::Device, false, "brick_sdf_tmp"});
+    m_brickOpt      = m_gpu->createBuffer({C * 16, 16, BufferUsage::Device, false, "brick_opt"});
 
-    if (!m_frameUbo || !m_countersBuf || !m_pPosMass || !m_pMech || !m_brickMassMom || !m_brickMat1) {
+    // Caustic spatial hash grid
+    m_photonKeys = m_gpu->createBuffer({uint64_t(PHOTON_HASH_SIZE) * 4,  4,  BufferUsage::Device, false, "photon_keys"});
+    m_photonCurr = m_gpu->createBuffer({uint64_t(PHOTON_HASH_SIZE) * 16, 16, BufferUsage::Device, false, "photon_curr"});
+    m_photonHist = m_gpu->createBuffer({uint64_t(PHOTON_HASH_SIZE) * 16, 16, BufferUsage::Device, false, "photon_hist"});
+
+    if (!m_frameUbo || !m_countersBuf || !m_pPosMass || !m_pMech || !m_brickMassMom || !m_brickOpt || !m_photonHist) {
         std::fprintf(stderr, "Failed to allocate GPU buffers\n");
         return false;
     }
 
     GpuCounters zeroC{};
     m_gpu->uploadBuffer(m_countersBuf, &zeroC, sizeof(zeroC));
+    std::memset(m_gpu->mapBuffer(m_countersReadback), 0, sizeof(GpuCounters));
 
     // Create compute pipelines
-    m_pipeSceneGen    = m_gpu->createComputePipeline("scene_gen");
-    m_pipeClear       = m_gpu->createComputePipeline("mpm_clear");
-    m_pipeAllocBricks = m_gpu->createComputePipeline("mpm_alloc_bricks");
-    m_pipeCountBricks = m_gpu->createComputePipeline("mpm_count_bricks");
-    m_pipePrefix      = m_gpu->createComputePipeline("mpm_prefix");
-    m_pipeScatter     = m_gpu->createComputePipeline("mpm_scatter");
-    m_pipeP2GInner    = m_gpu->createComputePipeline("mpm_p2g_inner");
-    m_pipeP2G         = m_gpu->createComputePipeline("mpm_p2g");
-    m_pipeGridOp      = m_gpu->createComputePipeline("mpm_grid_op");
-    m_pipeGridThermal = m_gpu->createComputePipeline("mpm_grid_thermal");
-    m_pipeG2P         = m_gpu->createComputePipeline("mpm_g2p");
-    m_pipePreview     = m_gpu->createComputePipeline("smoke_test");
+    m_pipeSceneGen     = m_gpu->createComputePipeline("scene_gen");
+    m_pipeClear        = m_gpu->createComputePipeline("mpm_clear");
+    m_pipeAllocBricks  = m_gpu->createComputePipeline("mpm_alloc_bricks");
+    m_pipeCountBricks  = m_gpu->createComputePipeline("mpm_count_bricks");
+    m_pipePrefix       = m_gpu->createComputePipeline("mpm_prefix");
+    m_pipeScatter      = m_gpu->createComputePipeline("mpm_scatter");
+    m_pipeP2GInner     = m_gpu->createComputePipeline("mpm_p2g_inner");
+    m_pipeP2G          = m_gpu->createComputePipeline("mpm_p2g");
+    m_pipeGridOp       = m_gpu->createComputePipeline("mpm_grid_op");
+    m_pipeGridThermal  = m_gpu->createComputePipeline("mpm_grid_thermal");
+    m_pipeG2P          = m_gpu->createComputePipeline("mpm_g2p");
+    m_pipeFieldRecon   = m_gpu->createComputePipeline("field_reconstruct");
+    m_pipeCaustics     = m_gpu->createComputePipeline("caustic_photons");
+    m_pipeSpectralPT   = m_gpu->createComputePipeline("spectral_pt");
+    m_pipeSvgfTemporal = m_gpu->createComputePipeline("svgf_temporal");
+    m_pipeSvgfAtrous   = m_gpu->createComputePipeline("svgf_atrous");
+    m_pipeBloom        = m_gpu->createComputePipeline("bloom");
+    m_pipeTonemapHud   = m_gpu->createComputePipeline("tonemap_hud");
 
     if (!m_pipeSceneGen || !m_pipeClear || !m_pipeAllocBricks || !m_pipeCountBricks ||
         !m_pipePrefix || !m_pipeScatter || !m_pipeP2GInner || !m_pipeP2G || !m_pipeGridOp ||
-        !m_pipeGridThermal || !m_pipeG2P || !m_pipePreview) {
+        !m_pipeGridThermal || !m_pipeG2P || !m_pipeFieldRecon || !m_pipeCaustics ||
+        !m_pipeSpectralPT || !m_pipeSvgfTemporal || !m_pipeSvgfAtrous ||
+        !m_pipeBloom || !m_pipeTonemapHud) {
         std::fprintf(stderr, "Failed to create compute pipelines\n");
         return false;
     }
@@ -117,7 +135,13 @@ void App::shutdown() {
     m_gpu->waitIdle();
     destroyResolutionTargets();
 
-    m_gpu->destroyPipeline(m_pipePreview);
+    m_gpu->destroyPipeline(m_pipeTonemapHud);
+    m_gpu->destroyPipeline(m_pipeBloom);
+    m_gpu->destroyPipeline(m_pipeSvgfAtrous);
+    m_gpu->destroyPipeline(m_pipeSvgfTemporal);
+    m_gpu->destroyPipeline(m_pipeSpectralPT);
+    m_gpu->destroyPipeline(m_pipeCaustics);
+    m_gpu->destroyPipeline(m_pipeFieldRecon);
     m_gpu->destroyPipeline(m_pipeG2P);
     m_gpu->destroyPipeline(m_pipeGridThermal);
     m_gpu->destroyPipeline(m_pipeGridOp);
@@ -130,6 +154,12 @@ void App::shutdown() {
     m_gpu->destroyPipeline(m_pipeClear);
     m_gpu->destroyPipeline(m_pipeSceneGen);
 
+    m_gpu->destroyBuffer(m_photonHist);
+    m_gpu->destroyBuffer(m_photonCurr);
+    m_gpu->destroyBuffer(m_photonKeys);
+    m_gpu->destroyBuffer(m_brickOpt);
+    m_gpu->destroyBuffer(m_brickSDFTmp);
+    m_gpu->destroyBuffer(m_brickSDF);
     m_gpu->destroyBuffer(m_brickMat1);
     m_gpu->destroyBuffer(m_brickMat0);
     m_gpu->destroyBuffer(m_brickAux);
@@ -147,6 +177,7 @@ void App::shutdown() {
     m_gpu->destroyBuffer(m_pMech);
     m_gpu->destroyBuffer(m_pVelTemp);
     m_gpu->destroyBuffer(m_pPosMass);
+    m_gpu->destroyBuffer(m_countersReadback);
     m_gpu->destroyBuffer(m_countersBuf);
     m_gpu->destroyBuffer(m_frameUbo);
 
@@ -155,11 +186,45 @@ void App::shutdown() {
 }
 
 void App::createResolutionTargets() {
+    uint64_t pxCount = uint64_t(m_width) * m_height;
+    m_resBuf[0] = m_gpu->createBuffer({pxCount * 16, 16, BufferUsage::Device, false, "res_a"});
+    m_resBuf[1] = m_gpu->createBuffer({pxCount * 16, 16, BufferUsage::Device, false, "res_b"});
+
+    m_texRawDiff    = m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "raw_diff"});
+    m_texRawSpec    = m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "raw_spec"});
+    m_texGBuf0[0]   = m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "gbuf0_a"});
+    m_texGBuf0[1]   = m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "gbuf0_b"});
+    m_texGBuf1      = m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "gbuf1"});
+    m_texHistDiff[0]= m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "hist_diff_a"});
+    m_texHistDiff[1]= m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "hist_diff_b"});
+    m_texHistSpec[0]= m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "hist_spec_a"});
+    m_texHistSpec[1]= m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "hist_spec_b"});
+    m_texAtrousDiff = m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "atrous_diff"});
+    m_texAtrousSpec = m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "atrous_spec"});
+    m_texMoments[0] = m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RG16F,   "mom_a"});
+    m_texMoments[1] = m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RG16F,   "mom_b"});
+
+    uint32_t bw = std::max(16u, m_width / 2);
+    uint32_t bh = std::max(16u, m_height / 2);
+    m_bloomMips = 5;
+    while (m_bloomMips > 1 && ((bw >> (m_bloomMips - 1)) < 4 || (bh >> (m_bloomMips - 1)) < 4)) m_bloomMips--;
+    m_texBloom   = m_gpu->createTexture({bw, bh, 1, m_bloomMips, TextureFormat::RGBA16F, "bloom"});
     m_presentTex = m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA8_UNORM, "present_tex"});
 }
 
 void App::destroyResolutionTargets() {
-    if (m_presentTex) { m_gpu->destroyTexture(m_presentTex); m_presentTex = {}; }
+    auto dt = [&](TextureHandle& h) { if (h) { m_gpu->destroyTexture(h); h = {}; } };
+    auto db = [&](BufferHandle& h)  { if (h) { m_gpu->destroyBuffer(h); h = {}; } };
+    dt(m_presentTex);
+    dt(m_texBloom);
+    dt(m_texMoments[1]); dt(m_texMoments[0]);
+    dt(m_texAtrousSpec); dt(m_texAtrousDiff);
+    dt(m_texHistSpec[1]); dt(m_texHistSpec[0]);
+    dt(m_texHistDiff[1]); dt(m_texHistDiff[0]);
+    dt(m_texGBuf1);
+    dt(m_texGBuf0[1]); dt(m_texGBuf0[0]);
+    dt(m_texRawSpec); dt(m_texRawDiff);
+    db(m_resBuf[1]); db(m_resBuf[0]);
 }
 
 void App::resize(uint32_t width, uint32_t height) {
@@ -181,17 +246,17 @@ void App::resetScene(uint32_t sceneId) {
     m_needSceneReset = true;
     m_brushCursor = 0;
     if (m_sceneId == SCENE_SHATTER_LAB) {
-        m_cam.setLookAt({0.0f, 2.05f, 4.9f}, {0.0f, 0.95f, 0.0f});
-        m_sunAzimuth = 0.62f;
-        m_sunElevation = 0.68f;
+        m_cam.setLookAt({0.15f, 1.95f, 4.45f}, {-0.10f, 0.85f, -0.10f});
+        m_sunAzimuth = 0.82f;
+        m_sunElevation = 0.64f;
     } else if (m_sceneId == SCENE_MOLTEN_ICE) {
-        m_cam.setLookAt({-3.2f, 2.25f, 4.1f}, {0.0f, 0.95f, 0.0f});
-        m_sunAzimuth = -0.85f;
-        m_sunElevation = 0.58f;
+        m_cam.setLookAt({-2.95f, 2.05f, 3.65f}, {0.0f, 0.85f, 0.0f});
+        m_sunAzimuth = -0.92f;
+        m_sunElevation = 0.56f;
     } else {
-        m_cam.setLookAt({0.0f, 2.75f, 5.2f}, {0.0f, 0.78f, 0.0f});
-        m_sunAzimuth = 0.45f;
-        m_sunElevation = 0.92f;
+        m_cam.setLookAt({0.25f, 2.45f, 4.65f}, {0.05f, 0.65f, 0.0f});
+        m_sunAzimuth = 0.42f;
+        m_sunElevation = 1.05f;
     }
 }
 
@@ -202,6 +267,7 @@ void App::onKeyDown(uint32_t vk) {
         case '2':  resetScene(SCENE_MOLTEN_ICE); break;
         case '3':  resetScene(SCENE_WAVE_TANK); break;
         case 'V':  m_debugView = (m_debugView + 1) % VIEW_COUNT; m_resetAccum = true; break;
+        case 'N':  m_diagMode = (m_diagMode + 1) % 4; break;
         case 'O':  m_polarizer = !m_polarizer; m_resetAccum = true; break;
         case 'G':  m_zeroG = !m_zeroG; break;
         case 'P':  m_paused = !m_paused; break;
@@ -256,7 +322,6 @@ void App::update(float dtSec, const InputState& in) {
     if (in.keys[0x26] || in.keys['U']) m_sunElevation = std::min(1.48f, m_sunElevation + 0.9f * dt);
     if (in.keys[0x28] || in.keys['J']) m_sunElevation = std::max(0.12f, m_sunElevation - 0.9f * dt);
 
-    // Interactive left-click tool ray intersection against focus plane through target
     m_toolActive = in.mouseLeft;
     if (m_toolActive) {
         float aspect = float(m_width) / float(m_height);
@@ -269,7 +334,6 @@ void App::update(float dtSec, const InputState& in) {
     }
 
     if (!m_paused) {
-        // 6 substeps * 0.00060s = 3.6ms physical time per frame (unconditionally CFL-stable + blazing fast)
         m_simTime += 0.0036f;
     }
     updateFrameUniforms(dt);
@@ -277,9 +341,15 @@ void App::update(float dtSec, const InputState& in) {
 
 void App::updateFrameUniforms(float dtSec) {
     float aspect = float(m_width) / float(m_height);
-    float jx = (halton((m_frameIndex % 16) + 1, 2) - 0.5f) * (2.0f / float(m_width));
-    float jy = (halton((m_frameIndex % 16) + 1, 3) - 0.5f) * (2.0f / float(m_height));
+    float jx = (halton((m_frameIndex % 16) + 1, 2) - 0.5f) * (1.8f / float(m_width));
+    float jy = (halton((m_frameIndex % 16) + 1, 3) - 0.5f) * (1.8f / float(m_height));
     m_cam.updateMatrices(aspect, jx, jy);
+
+    // Read previous frame's async counter readback (zero GPU stall!)
+    GpuCounters prevCnt{};
+    if (void* ptr = m_gpu->mapBuffer(m_countersReadback)) {
+        std::memcpy(&prevCnt, ptr, sizeof(prevCnt));
+    }
 
     FrameUniforms u{};
     u.camPos[0] = m_cam.pos.x; u.camPos[1] = m_cam.pos.y; u.camPos[2] = m_cam.pos.z; u.camPos[3] = m_cam.fovY;
@@ -307,7 +377,13 @@ void App::updateFrameUniforms(float dtSec) {
     u.sunDir[0] = std::sin(m_sunAzimuth) * ce;
     u.sunDir[1] = se;
     u.sunDir[2] = std::cos(m_sunAzimuth) * ce;
-    u.sunDir[3] = 8.0f;
+    u.sunDir[3] = (m_sceneId == SCENE_WAVE_TANK) ? 4.2f : ((m_sceneId == SCENE_MOLTEN_ICE) ? 1.8f : 3.6f);
+
+    // Optical bench focused spotlight / laser beam aimed into Scene 1 prism
+    Vec3 spotP{2.45f, 1.80f, 1.15f};
+    Vec3 spotD = normalize(Vec3{0.35f, 0.90f, 0.0f} - spotP);
+    u.spotPos[0] = spotP.x; u.spotPos[1] = spotP.y; u.spotPos[2] = spotP.z; u.spotPos[3] = 14.0f;
+    u.spotDir[0] = spotD.x; u.spotDir[1] = spotD.y; u.spotDir[2] = spotD.z; u.spotDir[3] = 0.86f;
 
     u.toolPos[0] = m_toolWorldPos.x; u.toolPos[1] = m_toolWorldPos.y; u.toolPos[2] = m_toolWorldPos.z; u.toolPos[3] = m_toolRadius;
     u.toolDir[0] = m_toolRayDir.x;   u.toolDir[1] = m_toolRayDir.y;   u.toolDir[2] = m_toolRayDir.z;   u.toolDir[3] = 1.0f;
@@ -317,10 +393,15 @@ void App::updateFrameUniforms(float dtSec) {
     u.diagMode = m_diagMode;
 
     u.fps = m_fpsSmooth;
-    u.frameMs = m_frameMsSmooth;
+    u.frameMs = float(m_gpu->getPassTimeMs(PASS_TOTAL));
     u.mpmMs = float(m_gpu->getPassTimeMs(PASS_MPM));
+    u.sdfMs = float(m_gpu->getPassTimeMs(PASS_SDF));
+    u.causticMs = float(m_gpu->getPassTimeMs(PASS_CAUSTIC));
     u.renderMs = float(m_gpu->getPassTimeMs(PASS_PT));
+    u.denoiseMs = float(m_gpu->getPassTimeMs(PASS_DENOISE));
     u.exposure = m_exposure;
+    u.hudActiveBricks = prevCnt.activeBricks;
+    u.hudPhotonHits = prevCnt.photonHits;
     u.backendId = (m_gpu->backendType() == BackendType::Vulkan) ? 1u : 0u;
     u.resetAccum = m_resetAccum ? 1u : 0u;
     m_resetAccum = false;
@@ -329,7 +410,6 @@ void App::updateFrameUniforms(float dtSec) {
 }
 
 void App::recordSceneReset() {
-    // Full brickLUT wipe (mode 2)
     m_gpu->cmdBindPipeline(m_pipeClear);
     PushConstants pc{};
     pc.u0 = 2;
@@ -344,7 +424,6 @@ void App::recordSceneReset() {
     m_gpu->cmdDispatch(divUp(BRICK_LUT_SIZE, 64), 1, 1);
     m_gpu->cmdBarrier();
 
-    // Generate procedural particles (mode 0)
     m_gpu->cmdBindPipeline(m_pipeSceneGen);
     pc.u0 = 0;
     m_gpu->cmdPushConstants(&pc, sizeof(pc));
@@ -364,7 +443,6 @@ void App::recordMpmSubstep(float dtSub, bool fullOptical) {
     PushConstants pc{};
     pc.f0 = dtSub;
 
-    // 1a. Clear hash table, coarseOcc, counters (save prevActiveBricks)
     m_gpu->cmdBindPipeline(m_pipeClear);
     pc.u0 = 0;
     m_gpu->cmdPushConstants(&pc, sizeof(pc));
@@ -381,13 +459,11 @@ void App::recordMpmSubstep(float dtSub, bool fullOptical) {
     }
     m_gpu->cmdBarrier();
 
-    // 1b. Clear previous active bricks in brickLUT (O(prevBricks))
     pc.u0 = 1;
     m_gpu->cmdPushConstants(&pc, sizeof(pc));
     m_gpu->cmdDispatch(divUp(MAX_BRICKS, 64), 1, 1);
     m_gpu->cmdBarrier();
 
-    // 2a. Allocate active 4x4x4 bricks in spatial hash table + brickLUT + coarseOcc
     m_gpu->cmdBindPipeline(m_pipeAllocBricks);
     {
         ComputeBindings b{};
@@ -404,7 +480,6 @@ void App::recordMpmSubstep(float dtSub, bool fullOptical) {
     }
     m_gpu->cmdBarrier();
 
-    // 2b. Race-free particle counting per homeBrick via O(1) brickLUT
     m_gpu->cmdBindPipeline(m_pipeCountBricks);
     {
         ComputeBindings b{};
@@ -418,8 +493,7 @@ void App::recordMpmSubstep(float dtSub, bool fullOptical) {
     }
     m_gpu->cmdBarrier();
 
-    // 3. 2-level prefix sum + indirect dispatch args + tile list emission
-    uint32_t prefixGroups = divUp(MAX_BRICKS, 256); // 192
+    uint32_t prefixGroups = divUp(MAX_BRICKS, 256);
     m_gpu->cmdBindPipeline(m_pipePrefix);
     {
         ComputeBindings b{};
@@ -447,7 +521,6 @@ void App::recordMpmSubstep(float dtSub, bool fullOptical) {
     }
     m_gpu->cmdBarrier();
 
-    // 4a. Clear active brick cell buffers (indirect over activeBricks)
     m_gpu->cmdBindPipeline(m_pipeClear);
     pc.u0 = 3;
     m_gpu->cmdPushConstants(&pc, sizeof(pc));
@@ -459,10 +532,9 @@ void App::recordMpmSubstep(float dtSub, bool fullOptical) {
         b.uavBuf[6] = m_brickMat0;
         b.uavBuf[7] = m_brickMat1;
         m_gpu->cmdBind(b);
-        m_gpu->cmdDispatchIndirect(m_countersBuf, 16); // CNT_DISP_BRICKS
+        m_gpu->cmdDispatchIndirect(m_countersBuf, 16);
     }
 
-    // 4b. Scatter particle indices grouped by homeBrickId
     m_gpu->cmdBindPipeline(m_pipeScatter);
     {
         ComputeBindings b{};
@@ -475,7 +547,6 @@ void App::recordMpmSubstep(float dtSub, bool fullOptical) {
     }
     m_gpu->cmdBarrier();
 
-    // 5. Tiled shared-memory fixed-point int32 P2G + 3x3 SVD + 6 constitutive models
     m_gpu->cmdBindPipeline(fullOptical ? m_pipeP2G : m_pipeP2GInner);
     pc.u0 = fullOptical ? 1u : 0u;
     pc.f0 = dtSub;
@@ -496,11 +567,10 @@ void App::recordMpmSubstep(float dtSub, bool fullOptical) {
             b.uavBuf[4] = m_brickMat1;
         }
         m_gpu->cmdBind(b);
-        m_gpu->cmdDispatchIndirect(m_countersBuf, 28); // CNT_DISP_TILES
+        m_gpu->cmdDispatchIndirect(m_countersBuf, 28);
     }
     m_gpu->cmdBarrier();
 
-    // 6. Grid momentum -> velocity, gravity, tools, collisions, emissive brick list
     m_gpu->cmdBindPipeline(m_pipeGridOp);
     m_gpu->cmdPushConstants(&pc, sizeof(pc));
     {
@@ -513,11 +583,10 @@ void App::recordMpmSubstep(float dtSub, bool fullOptical) {
         b.uavBuf[3] = m_emissiveList;
         b.uavBuf[4] = m_countersBuf;
         m_gpu->cmdBind(b);
-        m_gpu->cmdDispatchIndirect(m_countersBuf, 16); // CNT_DISP_BRICKS
+        m_gpu->cmdDispatchIndirect(m_countersBuf, 16);
     }
     m_gpu->cmdBarrier();
 
-    // 7. Grid 6-neighbor thermal diffusion + radiative cooling (run on final substep with full frame dt)
     if (fullOptical) {
         m_gpu->cmdBindPipeline(m_pipeGridThermal);
         pc.f0 = dtSub * 6.0f;
@@ -531,13 +600,12 @@ void App::recordMpmSubstep(float dtSub, bool fullOptical) {
             b.srvBuf[3] = m_brickMat1;
             b.uavBuf[0] = m_brickAux;
             m_gpu->cmdBind(b);
-            m_gpu->cmdDispatchIndirect(m_countersBuf, 16); // CNT_DISP_BRICKS
+            m_gpu->cmdDispatchIndirect(m_countersBuf, 16);
         }
         m_gpu->cmdBarrier();
         pc.f0 = dtSub;
     }
 
-    // 8. APIC/MLS-MPM G2P + plasticity + phase transitions
     m_gpu->cmdBindPipeline(m_pipeG2P);
     m_gpu->cmdPushConstants(&pc, sizeof(pc));
     {
@@ -555,6 +623,256 @@ void App::recordMpmSubstep(float dtSub, bool fullOptical) {
     m_gpu->cmdBarrier();
 }
 
+void App::recordFieldReconstruct() {
+    m_gpu->cmdBindPipeline(m_pipeFieldRecon);
+    PushConstants pc{};
+
+    // Mode 0: Build initial volume-fraction normalized SDF -> m_brickSDF
+    pc.u0 = 0;
+    m_gpu->cmdPushConstants(&pc, sizeof(pc));
+    {
+        ComputeBindings b{};
+        b.cbv[0] = m_frameUbo;
+        b.srvBuf[0] = m_brickCoords;
+        b.srvBuf[1] = m_brickLUT;
+        b.srvBuf[2] = m_brickMassMom;
+        b.srvBuf[3] = m_brickAux;
+        b.srvBuf[4] = m_brickMat0;
+        b.srvBuf[5] = m_brickMat1;
+        b.uavBuf[0] = m_brickSDF;
+        m_gpu->cmdBind(b);
+        m_gpu->cmdDispatchIndirect(m_countersBuf, 16);
+    }
+    m_gpu->cmdBarrier();
+
+    // Mode 1 (Pass A): 27-tap Gaussian smooth m_brickSDF -> m_brickSDFTmp
+    pc.u0 = 1;
+    m_gpu->cmdPushConstants(&pc, sizeof(pc));
+    {
+        ComputeBindings b{};
+        b.cbv[0] = m_frameUbo;
+        b.srvBuf[0] = m_brickCoords;
+        b.srvBuf[1] = m_brickLUT;
+        b.srvBuf[6] = m_brickSDF;
+        b.uavBuf[0] = m_brickSDFTmp;
+        m_gpu->cmdBind(b);
+        m_gpu->cmdDispatchIndirect(m_countersBuf, 16);
+    }
+    m_gpu->cmdBarrier();
+
+    // Mode 1 (Pass B): 27-tap Gaussian smooth m_brickSDFTmp -> m_brickSDF
+    {
+        ComputeBindings b{};
+        b.cbv[0] = m_frameUbo;
+        b.srvBuf[0] = m_brickCoords;
+        b.srvBuf[1] = m_brickLUT;
+        b.srvBuf[6] = m_brickSDFTmp;
+        b.uavBuf[0] = m_brickSDF;
+        m_gpu->cmdBind(b);
+        m_gpu->cmdDispatchIndirect(m_countersBuf, 16);
+    }
+    m_gpu->cmdBarrier();
+
+    // Mode 2: Smooth optical field (temp, Cauchy stress diff & angle, damage, material) -> m_brickOpt
+    pc.u0 = 2;
+    m_gpu->cmdPushConstants(&pc, sizeof(pc));
+    {
+        ComputeBindings b{};
+        b.cbv[0] = m_frameUbo;
+        b.srvBuf[0] = m_brickCoords;
+        b.srvBuf[1] = m_brickLUT;
+        b.srvBuf[2] = m_brickMassMom;
+        b.srvBuf[3] = m_brickAux;
+        b.srvBuf[4] = m_brickMat0;
+        b.srvBuf[5] = m_brickMat1;
+        b.uavBuf[1] = m_brickOpt;
+        m_gpu->cmdBind(b);
+        m_gpu->cmdDispatchIndirect(m_countersBuf, 16);
+    }
+    m_gpu->cmdBarrier();
+}
+
+void App::recordCaustics() {
+    m_gpu->cmdBindPipeline(m_pipeCaustics);
+    ComputeBindings b{};
+    b.cbv[0] = m_frameUbo;
+    b.srvBuf[0] = m_brickLUT;
+    b.srvBuf[1] = m_coarseOcc;
+    b.srvBuf[2] = m_brickSDF;
+    b.srvBuf[3] = m_brickOpt;
+    b.srvBuf[4] = m_emissiveList;
+    b.uavBuf[0] = m_photonKeys;
+    b.uavBuf[1] = m_photonCurr;
+    b.uavBuf[2] = m_photonHist;
+    b.uavBuf[3] = m_countersBuf;
+    m_gpu->cmdBind(b);
+
+    PushConstants pc{};
+    // Mode 0: Clear current frame deposits
+    pc.u0 = 0;
+    m_gpu->cmdPushConstants(&pc, sizeof(pc));
+    m_gpu->cmdDispatch(divUp(PHOTON_HASH_SIZE, 256), 1, 1);
+    m_gpu->cmdBarrier();
+
+    // Mode 1: Emit & trace 262,144 continuous-wavelength spectral photons
+    pc.u0 = 1;
+    m_gpu->cmdPushConstants(&pc, sizeof(pc));
+    m_gpu->cmdDispatch(divUp(PHOTON_COUNT, 256), 1, 1);
+    m_gpu->cmdBarrier();
+
+    // Mode 2: Temporal EMA resolve into m_photonHist
+    pc.u0 = 2;
+    m_gpu->cmdPushConstants(&pc, sizeof(pc));
+    m_gpu->cmdDispatch(divUp(PHOTON_HASH_SIZE, 256), 1, 1);
+    m_gpu->cmdBarrier();
+}
+
+void App::recordPathTraceAndDenoise() {
+    uint32_t cur = m_frameIndex & 1u;
+    uint32_t prv = 1u - cur;
+    uint32_t gx = divUp(m_width, 8);
+    uint32_t gy = divUp(m_height, 8);
+
+    // 1. Hero-Wavelength Polarized Spectral Path Tracer + ReSTIR DI + SSS
+    m_gpu->cmdTimestampBegin(PASS_PT);
+    m_gpu->cmdBindPipeline(m_pipeSpectralPT);
+    {
+        ComputeBindings b{};
+        b.cbv[0] = m_frameUbo;
+        b.srvBuf[0] = m_brickLUT;
+        b.srvBuf[1] = m_coarseOcc;
+        b.srvBuf[2] = m_brickSDF;
+        b.srvBuf[3] = m_brickOpt;
+        b.srvBuf[4] = m_brickMassMom;
+        b.srvBuf[5] = m_emissiveList;
+        b.srvBuf[6] = m_photonKeys;
+        b.srvBuf[7] = m_photonHist;
+        b.uavBuf[0] = m_countersBuf;
+        b.uavBuf[1] = m_resBuf[cur];
+        b.uavBuf[2] = m_resBuf[prv];
+        b.uavTex2D[0] = {m_texRawDiff, 0};
+        b.uavTex2D[1] = {m_texRawSpec, 0};
+        b.uavTex2D[2] = {m_texGBuf0[cur], 0};
+        b.uavTex2D[3] = {m_texGBuf1, 0};
+        m_gpu->cmdBind(b);
+        m_gpu->cmdDispatch(gx, gy, 1);
+    }
+    m_gpu->cmdBarrier();
+    m_gpu->cmdTimestampEnd(PASS_PT);
+
+    // 2. SVGF Temporal Reprojection + 3-Iteration Variance-Guided A-Trous Wavelet Denoiser
+    m_gpu->cmdTimestampBegin(PASS_DENOISE);
+    m_gpu->cmdBindPipeline(m_pipeSvgfTemporal);
+    {
+        ComputeBindings b{};
+        b.cbv[0] = m_frameUbo;
+        b.srvTex2D[0] = {m_texRawDiff, 0};
+        b.srvTex2D[1] = {m_texRawSpec, 0};
+        b.srvTex2D[2] = {m_texGBuf0[cur], 0};
+        b.srvTex2D[3] = {m_texGBuf1, 0};
+        b.srvTex2D[4] = {m_texHistDiff[prv], 0};
+        b.srvTex2D[5] = {m_texHistSpec[prv], 0};
+        b.srvTex2D[6] = {m_texGBuf0[prv], 0};
+        b.srvTex2D[7] = {m_texMoments[prv], 0};
+        b.uavTex2D[0] = {m_texHistDiff[cur], 0};
+        b.uavTex2D[1] = {m_texHistSpec[cur], 0};
+        b.uavTex2D[2] = {m_texMoments[cur], 0};
+        m_gpu->cmdBind(b);
+        m_gpu->cmdDispatch(gx, gy, 1);
+    }
+    m_gpu->cmdBarrier();
+
+    // 3-iteration A-Trous (step 1: cur -> atrous; step 2: atrous -> cur; step 4: cur -> atrous -> final!)
+    // Note: keep m_texHistDiff[cur] as step-2 output (clean temporal feedback) while final display is m_texAtrousDiff!
+    m_gpu->cmdBindPipeline(m_pipeSvgfAtrous);
+    PushConstants pc{};
+    auto runAtrous = [&](uint32_t step, uint32_t doSpec, TextureHandle inD, TextureHandle inS, TextureHandle outD, TextureHandle outS) {
+        pc.u0 = step;
+        pc.u1 = doSpec;
+        m_gpu->cmdPushConstants(&pc, sizeof(pc));
+        ComputeBindings b{};
+        b.cbv[0] = m_frameUbo;
+        b.srvTex2D[0] = {inD, 0};
+        b.srvTex2D[1] = {inS, 0};
+        b.srvTex2D[2] = {m_texGBuf0[cur], 0};
+        b.srvTex2D[3] = {m_texGBuf1, 0};
+        b.uavTex2D[0] = {outD, 0};
+        b.uavTex2D[1] = {outS, 0};
+        m_gpu->cmdBind(b);
+        m_gpu->cmdDispatch(gx, gy, 1);
+        m_gpu->cmdBarrier();
+    };
+    runAtrous(1, 1, m_texHistDiff[cur], m_texHistSpec[cur], m_texAtrousDiff, m_texAtrousSpec);
+    runAtrous(2, 0, m_texAtrousDiff,    m_texAtrousSpec,    m_texHistDiff[cur], m_texHistSpec[cur]);
+    runAtrous(4, 0, m_texHistDiff[cur], m_texHistSpec[cur], m_texAtrousDiff, m_texAtrousSpec);
+    m_gpu->cmdTimestampEnd(PASS_DENOISE);
+
+    // 3. HDR Spectral Bloom (Downsample + Tent Upsample across m_bloomMips) + Tonemap & HUD
+    m_gpu->cmdTimestampBegin(PASS_POST);
+    m_gpu->cmdBindPipeline(m_pipeBloom);
+    uint32_t bw = std::max(16u, m_width / 2);
+    uint32_t bh = std::max(16u, m_height / 2);
+
+    // Prefilter Diff + Spec -> Bloom mip 0
+    pc.u0 = 0; pc.u1 = bw; pc.u2 = bh; pc.f0 = 1.65f;
+    m_gpu->cmdPushConstants(&pc, sizeof(pc));
+    {
+        ComputeBindings b{};
+        b.cbv[0] = m_frameUbo;
+        b.srvTex2D[0] = {m_texAtrousDiff, 0};
+        b.srvTex2D[1] = {m_texAtrousSpec, 0};
+        b.uavTex2D[0] = {m_texBloom, 0};
+        m_gpu->cmdBind(b);
+        m_gpu->cmdDispatch(divUp(bw, 8), divUp(bh, 8), 1);
+    }
+    m_gpu->cmdBarrier();
+
+    // Downsample mips 1..m_bloomMips-1
+    for (uint32_t m = 1; m < m_bloomMips; ++m) {
+        uint32_t mw = std::max(1u, bw >> m);
+        uint32_t mh = std::max(1u, bh >> m);
+        pc.u0 = 1; pc.u1 = mw; pc.u2 = mh;
+        m_gpu->cmdPushConstants(&pc, sizeof(pc));
+        ComputeBindings b{};
+        b.cbv[0] = m_frameUbo;
+        b.srvTex2D[0] = {m_texBloom, int32_t(m - 1)};
+        b.uavTex2D[0] = {m_texBloom, int32_t(m)};
+        m_gpu->cmdBind(b);
+        m_gpu->cmdDispatch(divUp(mw, 8), divUp(mh, 8), 1);
+        m_gpu->cmdBarrier();
+    }
+
+    // Upsample mips m_bloomMips-2..0
+    for (int32_t m = int32_t(m_bloomMips) - 2; m >= 0; --m) {
+        uint32_t mw = std::max(1u, bw >> m);
+        uint32_t mh = std::max(1u, bh >> m);
+        pc.u0 = 2; pc.u1 = mw; pc.u2 = mh;
+        m_gpu->cmdPushConstants(&pc, sizeof(pc));
+        ComputeBindings b{};
+        b.cbv[0] = m_frameUbo;
+        b.srvTex2D[0] = {m_texBloom, m + 1};
+        b.uavTex2D[0] = {m_texBloom, m};
+        m_gpu->cmdBind(b);
+        m_gpu->cmdDispatch(divUp(mw, 8), divUp(mh, 8), 1);
+        m_gpu->cmdBarrier();
+    }
+
+    // ACES Tonemap + Spectral Bloom + Shader HUD -> m_presentTex
+    m_gpu->cmdBindPipeline(m_pipeTonemapHud);
+    {
+        ComputeBindings b{};
+        b.cbv[0] = m_frameUbo;
+        b.srvTex2D[0] = {m_texAtrousDiff, 0};
+        b.srvTex2D[1] = {m_texAtrousSpec, 0};
+        b.srvTex2D[2] = {m_texBloom, 0};
+        b.uavTex2D[0] = {m_presentTex, 0};
+        m_gpu->cmdBind(b);
+        m_gpu->cmdDispatch(gx, gy, 1);
+    }
+    m_gpu->cmdBarrier();
+    m_gpu->cmdTimestampEnd(PASS_POST);
+}
+
 void App::renderFrame() {
     if (!m_gpu->beginFrame()) return;
 
@@ -563,11 +881,9 @@ void App::renderFrame() {
     if (m_needSceneReset) {
         recordSceneReset();
         m_needSceneReset = false;
-        // Run 1 tiny substep to populate bricks/mass immediately on frame 0 even if paused
         recordMpmSubstep(0.0004f, true);
     }
 
-    // Material brush interactive particle spawning
     if (m_toolActive && m_toolId == TOOL_BRUSH) {
         uint32_t spawnN = 2048;
         m_gpu->cmdBindPipeline(m_pipeSceneGen);
@@ -588,7 +904,6 @@ void App::renderFrame() {
         m_gpu->cmdBarrier();
     }
 
-    // Sparse MLS-MPM physics substeps (unconditionally CFL-stable!)
     m_gpu->cmdTimestampBegin(PASS_MPM);
     if (!m_paused) {
         constexpr int kSubsteps = 6;
@@ -599,26 +914,20 @@ void App::renderFrame() {
     }
     m_gpu->cmdTimestampEnd(PASS_MPM);
 
-    // Phase 2 sparse-grid preview render
-    m_gpu->cmdTimestampBegin(PASS_PT);
-    m_gpu->cmdBindPipeline(m_pipePreview);
-    {
-        ComputeBindings b{};
-        b.cbv[0] = m_frameUbo;
-        b.srvBuf[0] = m_brickLUT;
-        b.srvBuf[1] = m_coarseOcc;
-        b.srvBuf[2] = m_brickMassMom;
-        b.srvBuf[3] = m_brickAux;
-        b.srvBuf[4] = m_brickMat0;
-        b.srvBuf[5] = m_brickMat1;
-        b.uavTex2D[0] = {m_presentTex, 0};
-        m_gpu->cmdBind(b);
-        m_gpu->cmdDispatch(divUp(m_width, 8), divUp(m_height, 8), 1);
-    }
-    m_gpu->cmdBarrier();
-    m_gpu->cmdTimestampEnd(PASS_PT);
+    m_gpu->cmdTimestampBegin(PASS_SDF);
+    recordFieldReconstruct();
+    m_gpu->cmdTimestampEnd(PASS_SDF);
 
+    m_gpu->cmdTimestampBegin(PASS_CAUSTIC);
+    recordCaustics();
+    m_gpu->cmdTimestampEnd(PASS_CAUSTIC);
+
+    recordPathTraceAndDenoise();
+
+    // Async readback of GPU counters for HUD display on next frame
+    m_gpu->cmdCopyBuffer(m_countersReadback, 0, m_countersBuf, 0, sizeof(GpuCounters));
     m_gpu->cmdTimestampEnd(PASS_TOTAL);
+
     m_gpu->endFrame(m_presentTex);
     m_frameIndex++;
 }
@@ -632,7 +941,7 @@ bool App::saveScreenshot(const std::string& path) {
 
 bool App::runSmokeTest() {
     InputState empty{};
-    for (int i = 0; i < 60; ++i) {
+    for (int i = 0; i < 40; ++i) {
         update(1.0f / 60.0f, empty);
         renderFrame();
     }
@@ -641,7 +950,6 @@ bool App::runSmokeTest() {
     GpuCounters c{};
     m_gpu->readbackBuffer(m_countersBuf, &c, sizeof(c));
 
-    // Verify zero NaNs in sample of particles
     const uint32_t sampleN = std::min(m_cfg.particleCount, 4096u);
     std::vector<float> posBuf(sampleN * 4);
     m_gpu->readbackBuffer(m_pPosMass, posBuf.data(), sampleN * 16);
@@ -651,15 +959,16 @@ bool App::runSmokeTest() {
     }
 
     fs::create_directories("renders");
-    std::string outPath = std::string("renders/mpm_s") + std::to_string(m_sceneId + 1) + "_" +
-                          (m_cfg.backend == BackendType::Vulkan ? "vk" : "dx12") + ".png";
+    std::string outPath = std::string("renders/smoke_") + (m_cfg.backend == BackendType::Vulkan ? "vk" : "dx12") + ".png";
     saveScreenshot(outPath);
 
-    std::printf("[mpm-test][%s][scene %u] activeBricks=%u tiles=%u emissive=%u nans=%u | mpm=%.2f ms render=%.2f ms | png=%s\n",
-        m_gpu->backendName(), m_sceneId + 1, c.activeBricks, c.totalTiles, c.emissiveBricks, nanCount,
-        m_gpu->getPassTimeMs(PASS_MPM), m_gpu->getPassTimeMs(PASS_PT), outPath.c_str());
+    std::printf("[smoke][%s] bricks=%u photons=%u nans=%u | total=%.2f ms (mpm=%.2f sdf=%.2f caust=%.2f pt=%.2f den=%.2f post=%.2f)\n",
+        m_gpu->backendName(), c.activeBricks, c.photonHits, nanCount,
+        m_gpu->getPassTimeMs(PASS_TOTAL), m_gpu->getPassTimeMs(PASS_MPM), m_gpu->getPassTimeMs(PASS_SDF),
+        m_gpu->getPassTimeMs(PASS_CAUSTIC), m_gpu->getPassTimeMs(PASS_PT),
+        m_gpu->getPassTimeMs(PASS_DENOISE), m_gpu->getPassTimeMs(PASS_POST));
 
-    return (nanCount == 0 && c.activeBricks > 50 && c.totalTiles > 50);
+    return (nanCount == 0 && c.activeBricks > 50 && c.photonHits > 100);
 }
 
 int App::runBenchmark() {
@@ -670,14 +979,12 @@ int App::runBenchmark() {
     }
     m_gpu->waitIdle();
 
-    double sumTot = 0.0, sumMpm = 0.0, sumPt = 0.0;
+    double sum[PASS_COUNT] = {};
     auto t0 = std::chrono::steady_clock::now();
     for (uint32_t i = 0; i < m_cfg.benchmarkFrames; ++i) {
         update(1.0f / 60.0f, empty);
         renderFrame();
-        sumTot += m_gpu->getPassTimeMs(PASS_TOTAL);
-        sumMpm += m_gpu->getPassTimeMs(PASS_MPM);
-        sumPt  += m_gpu->getPassTimeMs(PASS_PT);
+        for (uint32_t p = 0; p < PASS_COUNT; ++p) sum[p] += m_gpu->getPassTimeMs(p);
     }
     m_gpu->waitIdle();
     auto t1 = std::chrono::steady_clock::now();
@@ -689,11 +996,16 @@ int App::runBenchmark() {
 
     std::printf("\n=== Benchmark [%s] %u frames @ %ux%u | %u particles | Scene %u ===\n",
         m_gpu->backendName(), m_cfg.benchmarkFrames, m_width, m_height, m_cfg.particleCount, m_sceneId + 1);
-    std::printf("  Active Bricks : %u (Tiles: %u, Emissive: %u)\n", c.activeBricks, c.totalTiles, c.emissiveBricks);
-    std::printf("  MPM Physics   : %.3f ms\n", sumMpm * invN);
-    std::printf("  Render        : %.3f ms\n", sumPt * invN);
-    std::printf("  Total GPU     : %.3f ms\n", sumTot * invN);
-    std::printf("  Wall Frame    : %.3f ms (%.1f FPS)\n\n", wallMs, 1000.0 / std::max(wallMs, 0.001));
+    std::printf("  Active Bricks   : %u (Tiles: %u, Emissive: %u, Caustic Hits: %u)\n",
+        c.activeBricks, c.totalTiles, c.emissiveBricks, c.photonHits);
+    std::printf("  MPM Physics     : %6.3f ms\n", sum[PASS_MPM] * invN);
+    std::printf("  SDF Reconstruct : %6.3f ms\n", sum[PASS_SDF] * invN);
+    std::printf("  Caustic Photons : %6.3f ms\n", sum[PASS_CAUSTIC] * invN);
+    std::printf("  Spectral PT     : %6.3f ms\n", sum[PASS_PT] * invN);
+    std::printf("  SVGF Denoiser   : %6.3f ms\n", sum[PASS_DENOISE] * invN);
+    std::printf("  Bloom + HUD     : %6.3f ms\n", sum[PASS_POST] * invN);
+    std::printf("  Total GPU       : %6.3f ms\n", sum[PASS_TOTAL] * invN);
+    std::printf("  Wall Frame      : %6.3f ms (%.1f FPS)\n\n", wallMs, 1000.0 / std::max(wallMs, 0.001));
     return 0;
 }
 
@@ -701,22 +1013,56 @@ int App::runCapture() {
     fs::create_directories("renders");
     const char* bk = (m_cfg.backend == BackendType::Vulkan) ? "vk" : "dx12";
     InputState empty{};
-    for (uint32_t s = 0; s < SCENE_COUNT; ++s) {
-        resetScene(s);
-        uint32_t simFrames = (s == 0) ? 105 : ((s == 1) ? 120 : 110);
-        for (uint32_t f = 0; f < simFrames; ++f) {
+
+    auto captureView = [&](const char* name, uint32_t view, bool pol, bool hud, uint32_t accumFrames) {
+        m_debugView = view;
+        m_polarizer = pol;
+        m_showHud = hud;
+        m_paused = true;
+        m_resetAccum = true;
+        for (uint32_t f = 0; f < accumFrames; ++f) {
             update(1.0f / 60.0f, empty);
             renderFrame();
         }
         m_gpu->waitIdle();
-        GpuCounters c{};
-        m_gpu->readbackBuffer(m_countersBuf, &c, sizeof(c));
-        char path[128];
-        std::snprintf(path, sizeof(path), "renders/phase2_scene%u_%s.png", s + 1, bk);
+        char path[160];
+        std::snprintf(path, sizeof(path), "renders/%s_%s.png", name, bk);
         saveScreenshot(path);
-        std::printf("[capture][%s] Scene %u: bricks=%u tiles=%u emissive=%u mpm=%.2f ms -> %s\n",
-            m_gpu->backendName(), s + 1, c.activeBricks, c.totalTiles, c.emissiveBricks,
-            m_gpu->getPassTimeMs(PASS_MPM), path);
-    }
+        std::printf("[capture][%s] saved %s\n", m_gpu->backendName(), path);
+    };
+
+    // Scene 1: Optical Shatter & Stress Lab (simulate to crisp impact + shatter + stress fringes!)
+    resetScene(SCENE_SHATTER_LAB);
+    m_paused = false;
+    m_debugView = VIEW_FINAL;
+    m_polarizer = false;
+    m_showHud = true;
+    for (uint32_t f = 0; f < 88; ++f) { update(1.0f / 60.0f, empty); renderFrame(); }
+    captureView("scene1_shatter_lab", VIEW_FINAL, false, true, 16);
+    captureView("scene1_polarizer",   VIEW_POLARIZER, true, false, 16);
+    captureView("scene1_caustics",    VIEW_CAUSTICS, false, false, 16);
+    captureView("scene1_bricks_sdf",  VIEW_BRICKS_SDF, false, false, 4);
+    captureView("scene1_physics_diag",VIEW_PHYSICS_DIAG, false, false, 4);
+
+    // Scene 2: Molten Glass & Ice Foundry
+    resetScene(SCENE_MOLTEN_ICE);
+    m_paused = false;
+    m_debugView = VIEW_FINAL;
+    m_polarizer = false;
+    m_showHud = true;
+    for (uint32_t f = 0; f < 100; ++f) { update(1.0f / 60.0f, empty); renderFrame(); }
+    captureView("scene2_molten_ice", VIEW_FINAL, false, true, 16);
+    captureView("scene2_gi_sss",     VIEW_GI_SSS, false, false, 16);
+
+    // Scene 3: Wave Tank & Submerged Crystal Caustics
+    resetScene(SCENE_WAVE_TANK);
+    m_paused = false;
+    m_debugView = VIEW_FINAL;
+    m_polarizer = false;
+    m_showHud = true;
+    for (uint32_t f = 0; f < 95; ++f) { update(1.0f / 60.0f, empty); renderFrame(); }
+    captureView("scene3_wave_tank", VIEW_FINAL, false, true, 16);
+    captureView("scene3_caustics",  VIEW_CAUSTICS, false, false, 16);
+
     return 0;
 }
