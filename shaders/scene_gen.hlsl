@@ -139,43 +139,46 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             vel = float3(0.0, -1.1, 0.0);
             matId = MAT_GEL;
         } else {
-            pos = sampleBox(float3(-0.25, 0.16, 0.72), float3(0.95, 0.48, 1.32), rng);
+            // Smaller snow cushion off to front-right corner so prism + caustics stay completely unobstructed!
+            pos = sampleBox(float3(1.15, 0.16, 0.65), float3(2.05, 0.44, 1.35), rng);
             matId = MAT_SNOW;
         }
     } else if (gSceneId == 1) {
         // Scenario 2: Molten Glass & Ice Foundry (disjoint volumes, zero overlap!)
         if (frac < 0.38) {
             if (frac < 0.22) {
-                pos = sampleBox(float3(-1.25, 0.16, -0.95), float3(1.25, 0.68, 0.95), rng);
+                pos = sampleBox(float3(-1.25, 0.16, -0.95), float3(1.25, 0.62, 0.95), rng);
             } else if (frac < 0.30) {
-                pos = sampleTriPrism(float3(-0.78, 1.04, 0.28), 0.42, 0.70, rng);
+                pos = sampleTriPrism(float3(-0.78, 0.96, 0.28), 0.42, 0.66, rng);
             } else {
-                pos = sampleTriPrism(float3(0.78, 1.02, -0.25), 0.40, 0.66, rng);
+                pos = sampleTriPrism(float3(0.78, 0.94, -0.25), 0.40, 0.62, rng);
             }
             matId = MAT_ICE;
-        } else if (frac < 0.62) {
-            if (frac < 0.50) {
-                pos = sampleBox(float3(-2.15, 0.16, -1.20), float3(-1.30, 0.82, 1.20), rng);
+        } else if (frac < 0.60) {
+            if (frac < 0.49) {
+                pos = sampleBox(float3(-2.15, 0.16, -1.20), float3(-1.30, 0.78, 1.20), rng);
             } else {
-                pos = sampleBox(float3(1.30, 0.16, -1.20), float3(2.15, 0.76, 1.20), rng);
+                pos = sampleBox(float3(1.30, 0.16, -1.20), float3(2.15, 0.72, 1.20), rng);
             }
             float dx = (pos.x < 0.0) ? (pos.x + 1.72) : (pos.x - 1.72);
             float mound = max(0.0, 1.0 - (dx * dx * 1.4 + pos.z * pos.z * 0.32));
             pos.y = 0.16 + (pos.y - 0.16) * (0.45 + 0.80 * mound);
             matId = MAT_SNOW;
-        } else if (frac < 0.94) {
-            if (frac < 0.78) {
-                pos = sampleSphere(float3(0.0, 1.92, 0.0), 0.54, rng);
-                vel = float3(0.08, -0.9, 0.0);
+        } else if (frac < 0.93) {
+            if (frac < 0.76) {
+                // Pouring incandescent molten crucible mass splashing over the glacial ice!
+                pos = sampleSphere(float3(0.0, 1.56, 0.0), 0.48, rng);
+                vel = float3(0.25, -2.2, 0.12);
             } else {
-                pos = sampleCylinderY(float3(0.0, 1.06, 0.0), 0.0, 0.24, 0.66, rng);
-                vel = float3(0.0, -1.3, 0.0);
+                // Streaming glowing molten glass column impacting the ice ridge
+                pos = sampleCylinderY(float3(0.0, 0.95, 0.0), 0.0, 0.22, 0.62, rng);
+                vel = float3(0.0, -2.6, 0.0);
             }
             matId = MAT_MOLTEN;
-            tempOvr = 1560.0 + 180.0 * rand01(rng);
+            tempOvr = 1480.0 + 220.0 * rand01(rng);
         } else {
-            // Shallow cold meltwater rim around front of ice slab (non-overlapping!)
-            pos = sampleBox(float3(-1.25, 0.16, 0.98), float3(1.25, 0.34, 1.45), rng);
+            // Shallow clear turquoise meltwater pool around front of ice slab
+            pos = sampleBox(float3(-1.25, 0.16, 0.98), float3(1.25, 0.34, 1.48), rng);
             matId = MAT_WATER;
             tempOvr = 278.0;
         }
