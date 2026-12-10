@@ -1,0 +1,70 @@
+name: Build
+
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: build
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: powershell -ExecutionPolicy Bypass -File build.ps1
+
+      - name: stage files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/build/dxil, dist/build/spv | Out-Null
+          Copy-Item build/spectral_mpm.exe dist/build/
+          Copy-Item build/dxil/*.dxil dist/build/dxil/
+          Copy-Item build/spv/*.spv dist/build/spv/
+          Copy-Item run.bat, run_vk.bat, README.md, LICENSE dist/
+
+      - name: upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: spectral-mpm-pathtracer-win64
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: download build
+        uses: actions/download-artifact@v4
+        with:
+          name: spectral-mpm-pathtracer-win64
+          path: dist
+
+      - name: package zip
+        run: (cd dist && zip -r ../spectral-mpm-pathtracer-win64.zip *)
+
+      - name: publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" spectral-mpm-pathtracer-win64.zip --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" spectral-mpm-pathtracer-win64.zip \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$TAG" \
+              --verify-tag \
+              --generate-notes
+          fi
