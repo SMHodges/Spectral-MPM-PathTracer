@@ -35,6 +35,12 @@ void main(uint3 dtid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gtid : 
             gCounters.Store(CNT_ACTIVE_BRICKS, 0);
             gCounters.Store(CNT_TOTAL_TILES, 0);
             gCounters.Store(CNT_EMISSIVE_BRICKS, 0);
+            gCounters.Store(CNT_MIN_BRICK_X, BRICK_DIM_X);
+            gCounters.Store(CNT_MIN_BRICK_Y, BRICK_DIM_Y);
+            gCounters.Store(CNT_MIN_BRICK_Z, BRICK_DIM_Z);
+            gCounters.Store(CNT_MAX_BRICK_X, 0);
+            gCounters.Store(CNT_MAX_BRICK_Y, 0);
+            gCounters.Store(CNT_MAX_BRICK_Z, 0);
         }
         return;
     }
@@ -62,6 +68,15 @@ void main(uint3 dtid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gtid : 
             gCounters.Store(CNT_PREV_BRICKS, 0);
             gCounters.Store(CNT_TOTAL_TILES, 0);
             gCounters.Store(CNT_EMISSIVE_BRICKS, 0);
+            gCounters.Store(CNT_MIN_BRICK_X, BRICK_DIM_X);
+            gCounters.Store(CNT_MIN_BRICK_Y, BRICK_DIM_Y);
+            gCounters.Store(CNT_MIN_BRICK_Z, BRICK_DIM_Z);
+            gCounters.Store(CNT_MAX_BRICK_X, 0);
+            gCounters.Store(CNT_MAX_BRICK_Y, 0);
+            gCounters.Store(CNT_MAX_BRICK_Z, 0);
+            gCounters.Store(CNT_PREV_RENDER_BRICKS, 0);
+            gCounters.Store3(CNT_DISP_PREV_RENDER, uint3(1, 1, 1));
+            gCounters.Store(CNT_SEC_CURSOR, 0);
         }
         return;
     }

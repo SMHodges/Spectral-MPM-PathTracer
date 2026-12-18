@@ -100,6 +100,16 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
             }
         }
 
+        // Scene 3 oscillating acrylic wave paddle on left end of aquarium tank
+        if (gSceneId == 2) {
+            float padX, padVx;
+            getWavePaddle(gSimTime, padX, padVx);
+            if (worldPos.y < 1.85 && worldPos.x < padX + GRID_DX * 1.8) {
+                if (vel.x < padVx) vel.x = padVx;
+                if (worldPos.x < padX) vel.x += (padX - worldPos.x) * 22.0;
+            }
+        }
+
         // Container / optical table / wave tank boundary collisions
         float3 bMin, bMax;
         getSceneContainerBounds(gSceneId, bMin, bMax);

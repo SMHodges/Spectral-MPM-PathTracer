@@ -28,13 +28,33 @@ static const uint PHOTON_HASH_SIZE = 524288;
 static const uint PHOTON_HASH_MASK = 524287;
 static const uint PHOTON_COUNT = 524288;
 
+static const uint FINE_X = 512;
+static const uint FINE_Y = 320;
+static const uint FINE_Z = 512;
+static const uint FINE_BRICK_CELLS = 512;
+
+static const uint VOL_X = 160;
+static const uint VOL_Y = 96;
+static const uint VOL_Z = 160;
+static const uint VOL_CELLS = 2457600;
+
+static const uint MAX_SEC_PARTICLES = 131072;
+static const uint MAX_SEC_MASK = 131071;
+
 static const uint INVALID_BRICK = 0xFFFFFFFFu;
 
 static const float3 DOMAIN_MIN = float3(-4.0, 0.0, -4.0);
 static const float3 DOMAIN_SIZE = float3(8.0, 5.0, 8.0);
 static const float3 DOMAIN_MAX = float3(4.0, 5.0, 4.0);
+static const float3 INV_DOMAIN_SIZE = float3(1.0 / 8.0, 1.0 / 5.0, 1.0 / 8.0);
 static const float  GRID_DX = 0.03125;
 static const float  GRID_INV_DX = 32.0;
+static const float  FINE_DX = 0.015625;
+static const float  FINE_INV_DX = 64.0;
+
+static const uint POL_OFF  = 0;
+static const uint POL_LENS = 1;
+static const uint POL_FULL = 2;
 
 static const float PI = 3.14159265359;
 static const float TWO_PI = 6.28318530718;
@@ -68,6 +88,8 @@ static const float FP_MOM    = 16384.0;
 static const float FP_TEMP   = 1024.0;
 static const float FP_STRESS = 8192.0;
 static const float FP_PHOTON = 4096.0;
+static const float FP_FINE   = 4096.0;
+static const float FP_VOL    = 1024.0;
 
 // Particle mechanical state (96 bytes = 6 float4s, SoA paired with pPosMass & pVelTemp)
 struct ParticleMech {
@@ -93,17 +115,49 @@ float unpackFlawFactor(uint matFlags) {
     return 0.65 + 0.70 * (float(s) / 4095.0);
 }
 
+uint unpackShardId(uint matFlags) {
+    return (matFlags >> 16) & 0x3Fu;
+}
+
+bool unpackCleaved(uint matFlags) {
+    return ((matFlags >> 22) & 1u) != 0u;
+}
+
 // Counter byte offsets inside GpuCounters RWByteAddressBuffer
-static const uint CNT_ACTIVE_BRICKS    = 0;
-static const uint CNT_TOTAL_TILES      = 4;
-static const uint CNT_EMISSIVE_BRICKS  = 8;
-static const uint CNT_PHOTON_HITS      = 12;
-static const uint CNT_DISP_BRICKS      = 16; // 3 uints
-static const uint CNT_DISP_TILES       = 28; // 3 uints
-static const uint CNT_DISP_BRICKS64    = 40; // 3 uints
-static const uint CNT_ACTIVE_PARTICLES = 52;
-static const uint CNT_PREV_BRICKS      = 56;
-static const uint CNT_PICK_POS         = 64; // float4(worldPos.xyz, hitDist) as uint4
+static const uint CNT_ACTIVE_BRICKS      = 0;
+static const uint CNT_TOTAL_TILES        = 4;
+static const uint CNT_EMISSIVE_BRICKS    = 8;
+static const uint CNT_PHOTON_HITS        = 12;
+static const uint CNT_DISP_BRICKS        = 16; // 3 uints
+static const uint CNT_DISP_TILES         = 28; // 3 uints
+static const uint CNT_DISP_BRICKS64      = 40; // 3 uints
+static const uint CNT_ACTIVE_PARTICLES   = 52;
+static const uint CNT_PREV_BRICKS        = 56;
+static const uint CNT_PICK_POS           = 64; // float4(worldPos.xyz, hitDist) as uint4
+static const uint CNT_MIN_BRICK_X        = 80;
+static const uint CNT_MIN_BRICK_Y        = 84;
+static const uint CNT_MIN_BRICK_Z        = 88;
+static const uint CNT_MAX_BRICK_X        = 92;
+static const uint CNT_MAX_BRICK_Y        = 96;
+static const uint CNT_MAX_BRICK_Z        = 100;
+static const uint CNT_PREV_RENDER_BRICKS = 104;
+static const uint CNT_DISP_PREV_RENDER   = 108; // 3 uints (108..119)
+static const uint CNT_SEC_CURSOR         = 120;
+
+// Scene 3 oscillating wave-tank paddle position and velocity (drives continuous surf waves)
+void getWavePaddle(float simTime, out float px, out float vx) {
+    float t0 = 0.02;
+    if (simTime <= t0) {
+        px = -2.56;
+        vx = 0.0;
+        return;
+    }
+    float w = 2.8;
+    float amp = 0.28;
+    float dt = simTime - t0;
+    px = -2.56 + amp * (1.0 - cos(dt * w));
+    vx = amp * w * sin(dt * w);
+}
 
 // Scene container / tank bounds helper (used identically by physics collision & ray tracer!)
 void getSceneContainerBounds(uint sceneId, out float3 bMin, out float3 bMax) {
@@ -126,22 +180,22 @@ void getSceneContainerBounds(uint sceneId, out float3 bMin, out float3 bMax) {
 float4 getSceneImpactor(uint sceneId, float simTime, out float3 vel) {
     vel = float3(0, 0, 0);
     if (sceneId != 0) return float4(0, -100, 0, 0);
-    float t0 = 0.08;
+    float t0 = 0.05;
     float r = 0.24;
     if (simTime < t0) {
-        return float4(2.10, 1.02, 0.0, r);
+        return float4(2.05, 1.08, 0.0, r);
     }
     float t = simTime - t0;
-    float dur = 0.30;
+    float dur = 0.28;
     if (t < dur) {
-        float x = 2.10 - 6.6 * t;
-        vel = float3(-6.6, 0.0, 0.0);
-        return float4(x, 1.02, 0.0, r);
+        float x = 2.05 - 7.1 * t;
+        vel = float3(-7.1, 0.0, 0.0);
+        return float4(x, 1.08, 0.0, r);
     }
     float t2 = t - dur;
-    float vx = -6.6 * exp(-t2 * 5.0);
-    float x = (2.10 - 6.6 * dur) + (6.6 / 5.0) * (exp(-t2 * 5.0) - 1.0);
-    float y = max(0.14 + r, 1.02 - 0.5 * 8.0 * t2 * t2);
+    float vx = -7.1 * exp(-t2 * 5.0);
+    float x = (2.05 - 7.1 * dur) + (7.1 / 5.0) * (exp(-t2 * 5.0) - 1.0);
+    float y = max(0.14 + r, 1.08 - 0.5 * 8.0 * t2 * t2);
     float vy = (y > 0.14 + r) ? (-8.0 * t2) : 0.0;
     vel = float3(vx, vy, 0.0);
     return float4(max(x, -2.6), y, 0.0, r);
@@ -210,6 +264,15 @@ cbuffer FrameCB : register(b1) {
     uint gHudPhotonHits;
     uint gBackendId;
     uint gResetAccum;
+
+    uint  gPolarizerMode;
+    uint  gBulletTime;
+    float gVolMs;
+    float gLensRadius;
+
+    float2 gLensPos;
+    float  gSimDtFrame;
+    float  gPadOpt;
 };
 
 SamplerState gLinearClamp : register(s0);
@@ -254,6 +317,24 @@ uint brickLutIndex(uint3 b) {
 
 uint localCellIndex(uint3 lc) {
     return lc.x + lc.y * 4u + lc.z * 16u;
+}
+
+uint fineCellIndex(uint3 fc) {
+    return fc.x + fc.y * 8u + fc.z * 64u;
+}
+
+uint volCellIndex(uint3 vc) {
+    return vc.x + vc.y * VOL_X + vc.z * (VOL_X * VOL_Y);
+}
+
+// Physical Airy thin-film spectral reflectance across 4 wavelengths (thickness in nm)
+float4 evalThinFilmReflectance(float cosI, float nFilm, float thicknessNm, float4 lambdas) {
+    float sinT2 = (1.0 - cosI * cosI) / max(nFilm * nFilm, 1.01);
+    float cosT = sqrt(max(0.01, 1.0 - sinT2));
+    float opd = 2.0 * nFilm * thicknessNm * cosT;
+    float4 phase = TWO_PI * opd / max(lambdas, 350.0);
+    // Air-film-substrate interference modulation (classic soap/bismuth/AR-coating spectrum)
+    return 0.5 - 0.5 * cos(phase + 0.5 * PI);
 }
 
 // Analytical CIE 1931 2-deg color matching functions (Wyman et al. 2013 piecewise Gaussian fit)

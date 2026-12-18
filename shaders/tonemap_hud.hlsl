@@ -1,18 +1,16 @@
 #include "common.hlsli"
 
-// Final ACES Filmic Tonemap + HDR Spectral Bloom Composite + Crisp Compute-Shader Bitmap HUD.
+// Final Volumetric Composite + HDR Spectral Bloom + ACES Filmic Tonemap
+// + Circular Magic-Lens Polariscope Mount + Resolution-Adaptive 4K Compute-Shader HUD.
 
-Texture2D<float4> gDiffTex  : register(t8);
-Texture2D<float4> gSpecTex  : register(t9);
-Texture2D<float4> gBloomTex : register(t10);
+Texture2D<float4> gDiffTex       : register(t8);
+Texture2D<float4> gSpecTex       : register(t9);
+Texture2D<float4> gBloomTex      : register(t10);
+Texture2D<float4> gVolScatterTex : register(t11);
 
 RWTexture2D<float4> gOutTex : register(u8);
 
-// Compact 5x7 uppercase + digit + punctuation bitmap font (each glyph = 7 rows x 5 bits packed in uint)
-// Row 0 = top (bits 4..0), row 6 = bottom. Pack rows 0..5 in 30 bits; row 6 handled cleanly via uint2!
 uint2 glyphBits(uint ch) {
-    // Returns (rows 0..3 packed 5 bits each, rows 4..6 packed 5 bits each)
-    // Helper macro style via bit constants: row0 | (row1<<5) | (row2<<10) | (row3<<15)
     #define G(r0,r1,r2,r3,r4,r5,r6) uint2((r0)|((r1)<<5)|((r2)<<10)|((r3)<<15), (r4)|((r5)<<5)|((r6)<<10))
     switch (ch) {
         case 48: return G(14,17,19,21,25,17,14); // 0
@@ -71,7 +69,6 @@ bool sampleChar(uint ch, uint gx, uint gy) {
     return ((rowBits >> (4u - gx)) & 1u) != 0u;
 }
 
-// Compute character at column c on a HUD row (returns ASCII code, 32 = space)
 uint digitChar(uint v) { return 48u + (v % 10u); }
 
 uint hudCharForRow(uint row, uint col) {
@@ -84,40 +81,45 @@ uint hudCharForRow(uint row, uint col) {
             static const uint vk[4] = {86,75,49,51};
             return (gBackendId == 0u) ? dx[col - 14u] : vk[col - 14u];
         }
-        if (col == 20u) return 70; // F
-        if (col == 21u) return 80; // P
-        if (col == 22u) return 83; // S
+        if (col == 20u) return 70;
+        if (col == 21u) return 80;
+        if (col == 22u) return 83;
         uint fps10 = uint(round(clamp(gFps, 0.0, 999.9) * 10.0));
         if (col == 24u) return (fps10 >= 1000u) ? digitChar(fps10 / 1000u) : 32u;
         if (col == 25u) return (fps10 >= 100u)  ? digitChar(fps10 / 100u) : 32u;
         if (col == 26u) return digitChar(fps10 / 10u);
-        if (col == 27u) return 46u; // .
+        if (col == 27u) return 46u;
         if (col == 28u) return digitChar(fps10);
         return 32u;
     }
 
-    // Row 1: "MS 00.0  MPM 00.0  PT 00.0"
+    // Row 1: "MS 00.0  MPM 00.0  PT 00.0  4K"
     if (row == 1u) {
         uint tot10 = uint(round(clamp(gFrameMs, 0.0, 99.9) * 10.0));
         uint mpm10 = uint(round(clamp(gMpmMs,   0.0, 99.9) * 10.0));
         uint pt10  = uint(round(clamp(gRenderMs,0.0, 99.9) * 10.0));
-        if (col == 0u) return 77; if (col == 1u) return 83; // MS
+        if (col == 0u) return 77; if (col == 1u) return 83;
         if (col == 3u) return (tot10 >= 100u) ? digitChar(tot10 / 100u) : 32u;
         if (col == 4u) return digitChar(tot10 / 10u);
         if (col == 5u) return 46u;
         if (col == 6u) return digitChar(tot10);
 
-        if (col == 9u) return 77; if (col == 10u) return 80; if (col == 11u) return 77; // MPM
+        if (col == 9u) return 77; if (col == 10u) return 80; if (col == 11u) return 77;
         if (col == 13u) return (mpm10 >= 100u) ? digitChar(mpm10 / 100u) : 32u;
         if (col == 14u) return digitChar(mpm10 / 10u);
         if (col == 15u) return 46u;
         if (col == 16u) return digitChar(mpm10);
 
-        if (col == 19u) return 80; if (col == 20u) return 84; // PT
+        if (col == 19u) return 80; if (col == 20u) return 84;
         if (col == 22u) return (pt10 >= 100u) ? digitChar(pt10 / 100u) : 32u;
         if (col == 23u) return digitChar(pt10 / 10u);
         if (col == 24u) return 46u;
         if (col == 25u) return digitChar(pt10);
+
+        if (gWidth >= 3800u) {
+            if (col == 28u) return 52; // 4
+            if (col == 29u) return 75; // K
+        }
         return 32u;
     }
 
@@ -125,15 +127,15 @@ uint hudCharForRow(uint row, uint col) {
     if (row == 2u) {
         uint pk = gActiveParticles / 1000u;
         uint br = gHudActiveBricks;
-        if (col == 0u) return 80; if (col == 1u) return 65; if (col == 2u) return 82; if (col == 3u) return 84; // PART
+        if (col == 0u) return 80; if (col == 1u) return 65; if (col == 2u) return 82; if (col == 3u) return 84;
         if (col == 5u) return (pk >= 1000u) ? digitChar(pk / 1000u) : 32u;
         if (col == 6u) return (pk >= 100u)  ? digitChar(pk / 100u)  : 32u;
         if (col == 7u) return (pk >= 10u)   ? digitChar(pk / 10u)   : 32u;
         if (col == 8u) return digitChar(pk);
-        if (col == 9u) return 75; // K
+        if (col == 9u) return 75;
 
         if (col == 12u) return 66; if (col == 13u) return 82; if (col == 14u) return 73;
-        if (col == 15u) return 67; if (col == 16u) return 75; if (col == 17u) return 83; // BRICKS
+        if (col == 15u) return 67; if (col == 16u) return 75; if (col == 17u) return 83;
         if (col == 19u) return (br >= 10000u) ? digitChar(br / 10000u) : 32u;
         if (col == 20u) return (br >= 1000u)  ? digitChar(br / 1000u)  : 32u;
         if (col == 21u) return (br >= 100u)   ? digitChar(br / 100u)   : 32u;
@@ -142,9 +144,9 @@ uint hudCharForRow(uint row, uint col) {
         return 32u;
     }
 
-    // Row 3: "TOOL:BLAST  MAT:GLASS  POL:OFF"
+    // Row 3: "TOOL:BLAST  MAT:GLASS  POL:LENS"
     if (row == 3u) {
-        static const uint tLbl[5] = {84,79,79,76,58}; // TOOL:
+        static const uint tLbl[5] = {84,79,79,76,58};
         if (col < 5u) return tLbl[col];
         if (col >= 5u && col < 10u) {
             static const uint tools[4][5] = {
@@ -155,29 +157,32 @@ uint hudCharForRow(uint row, uint col) {
             };
             return tools[min(gToolId, 3u)][col - 5u];
         }
-        static const uint mLbl[4] = {77,65,84,58}; // MAT:
+        static const uint mLbl[4] = {77,65,84,58};
         if (col >= 12u && col < 16u) return mLbl[col - 12u];
         if (col >= 16u && col < 22u) {
             static const uint mats[6][6] = {
-                {71,76,65,83,83,32}, // GLASS
-                {87,65,84,69,82,32}, // WATER
-                {73,67,69,32,32,32}, // ICE
-                {83,78,79,87,32,32}, // SNOW
-                {71,69,76,32,32,32}, // GEL
-                {77,79,76,84,69,78}  // MOLTEN
+                {71,76,65,83,83,32},
+                {87,65,84,69,82,32},
+                {73,67,69,32,32,32},
+                {83,78,79,87,32,32},
+                {71,69,76,32,32,32},
+                {77,79,76,84,69,78}
             };
             return mats[min(gToolMat, 5u)][col - 16u];
         }
-        static const uint pLbl[4] = {80,79,76,58}; // POL:
+        static const uint pLbl[4] = {80,79,76,58};
         if (col >= 23u && col < 27u) return pLbl[col - 23u];
-        bool polOn = ((gFlags & 1u) != 0u) || (gDebugView == VIEW_POLARIZER);
-        if (col == 27u) return 79; // O
-        if (col == 28u) return polOn ? 78u : 70u; // N / F
-        if (col == 29u) return polOn ? 32u : 70u; //   / F
+        uint pm = (gDebugView == VIEW_POLARIZER) ? POL_FULL : min(gPolarizerMode, 2u);
+        static const uint pols[3][4] = {
+            {79,70,70,32}, // OFF
+            {76,69,78,83}, // LENS
+            {70,85,76,76}  // FULL
+        };
+        if (col >= 27u && col < 31u) return pols[pm][col - 27u];
         return 32u;
     }
 
-    // Row 4: "SCENE 1  VIEW:FINAL    0G:OFF"
+    // Row 4: "SCENE 1  VIEW:FINAL    SLOW|0G"
     if (row == 4u) {
         static const uint sLbl[6] = {83,67,69,78,69,32};
         if (col < 6u) return sLbl[col];
@@ -187,16 +192,21 @@ uint hudCharForRow(uint row, uint col) {
         if (col >= 9u && col < 14u) return vLbl[col - 9u];
         if (col >= 14u && col < 21u) {
             static const uint views[6][7] = {
-                {70,73,78,65,76,32,32}, // FINAL
-                {80,79,76,65,82,73,90}, // POLARIZ
-                {67,65,85,83,84,73,67}, // CAUSTIC
-                {71,73,43,83,83,83,32}, // GI+SSS
-                {66,82,73,67,75,83,32}, // BRICKS
-                {80,72,89,83,73,67,83}  // PHYSICS
+                {70,73,78,65,76,32,32},
+                {80,79,76,65,82,73,90},
+                {67,65,85,83,84,73,67},
+                {71,73,43,83,83,83,32},
+                {66,82,73,67,75,83,32},
+                {80,72,89,83,73,67,83}
             };
             return views[min(gDebugView, 5u)][col - 14u];
         }
-        if (col == 23u) return 48; if (col == 24u) return 71; if (col == 25u) return 58; // 0G:
+        if (gBulletTime != 0u) {
+            static const uint sl[4] = {83,76,79,87}; // SLOW
+            if (col >= 24u && col < 28u) return sl[col - 24u];
+            return 32u;
+        }
+        if (col == 23u) return 48; if (col == 24u) return 71; if (col == 25u) return 58;
         bool zg = (gFlags & 2u) != 0u;
         if (col == 26u) return 79;
         if (col == 27u) return zg ? 78u : 70u;
@@ -216,7 +226,17 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     float3 spec = gSpecTex[px].rgb;
     float3 hdr  = diff + spec;
 
-    // Add HDR spectral bloom on visual modes (skip on Bricks/Physics diagnostic views)
+    // Composite half-res 3D volumetric photon beams + billowing steam BEFORE bloom & ACES!
+    if (gDebugView < VIEW_CAUSTICS) {
+        float4 vol = gVolScatterTex.SampleLevel(gLinearClamp, uv, 0);
+        float volMask = 1.0;
+        if (gPolarizerMode == POL_LENS && gDebugView == VIEW_FINAL) {
+            float2 dVec = (uv - gLensPos) * float2(gCamRight.w, 1.0);
+            if (length(dVec) < gLensRadius) volMask = 0.14;
+        }
+        hdr = hdr * lerp(1.0, vol.a, volMask) + vol.rgb * volMask;
+    }
+
     if (gDebugView < VIEW_BRICKS_SDF) {
         float3 bloom = gBloomTex.SampleLevel(gLinearClamp, uv, 0).rgb;
         hdr += bloom * 0.28;
@@ -227,61 +247,96 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         col = saturate(hdr);
     } else {
         col = acesFilmic(hdr * gExposure);
-        // Subtle cinema micro-contrast & saturation lift so dark optical tables stay deep obsidian while rainbows pop
         float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
         col = saturate(lerp(float3(luma, luma, luma), col, 1.12));
     }
     col = linearToSRGB(col);
 
-    // Subtle vignette framing for optical lab studio polish
     if (gDebugView < VIEW_BRICKS_SDF) {
         float2 vc = uv * 2.0 - 1.0;
         col *= saturate(1.0 - dot(vc, vc) * 0.08);
     }
 
-    // Crisp compute-shader HUD overlay (top-left panel, toggled with H key)
+    // Crisp physical circular Magic-Lens Polariscope optical bezel & etched analyzer ring!
+    if (gPolarizerMode == POL_LENS && gDebugView == VIEW_FINAL) {
+        float2 dVec = (uv - gLensPos) * float2(gCamRight.w, 1.0);
+        float dLen = length(dVec);
+        float rIn  = gLensRadius;
+        float rOut = rIn + 0.014;
+        if (dLen >= rIn - 0.004 && dLen < rOut + 0.005) {
+            float angle = atan2(dVec.y, dVec.x);
+            if (dLen >= rIn && dLen <= rOut) {
+                // Machined dark-anodized circular polariscope ring with specular bevel & degree ticks
+                float uRing = (dLen - rIn) / (rOut - rIn);
+                float bevel = sin(uRing * PI);
+                float lightHilite = 0.25 + 0.75 * pow(max(0.0, dot(normalize(dVec), normalize(float2(-0.6, -0.8)))), 2.0);
+                float tick = smoothstep(0.92, 0.99, abs(cos(angle * 18.0))) * smoothstep(0.20, 0.55, uRing) * smoothstep(0.85, 0.55, uRing);
+                float3 metal = float3(0.09, 0.10, 0.12) + float3(0.26, 0.30, 0.36) * (bevel * lightHilite);
+                col = lerp(metal, float3(0.62, 0.88, 1.0), tick * 0.75);
+            } else if (dLen < rIn) {
+                // Subtle purple-cyan optical AR coating inner edge rim inside the lens glass
+                float rim = smoothstep(rIn - 0.004, rIn, dLen);
+                col = lerp(col, float3(0.32, 0.78, 0.95), rim * 0.42);
+            } else {
+                // Soft outer drop shadow onto scene
+                float sh = 1.0 - smoothstep(rOut, rOut + 0.005, dLen);
+                col *= (1.0 - sh * 0.48);
+            }
+        }
+    }
+
+    // Resolution-adaptive crisp compute-shader HUD overlay (scale 3x at 4K, 2x at 1080p, 1x at 720p)
     if ((gFlags & 8u) != 0u) {
-        uint padX = 16u, padY = 16u;
-        uint panelW = 396u, panelH = 128u;
+        uint sc = max(1u, (gHeight + 320u) / 720u);
+        uint padX = 8u * sc, padY = 8u * sc;
+        uint panelW = 204u * sc, panelH = 66u * sc;
         if (px.x >= padX && px.x < padX + panelW && px.y >= padY && px.y < padY + panelH) {
             uint lx = px.x - padX;
             uint ly = px.y - padY;
 
-            // Translucent dark obsidian HUD backdrop + subtle cyan border
-            bool isBorder = (lx == 0u || ly == 0u || lx + 1u == panelW || ly + 1u == panelH);
-            col = isBorder ? lerp(col, float3(0.28, 0.72, 0.92), 0.75) : (col * 0.24 + float3(0.015, 0.02, 0.03));
+            uint bdr = max(1u, sc / 2u);
+            bool isBorder = (lx < bdr || ly < bdr || lx + bdr >= panelW || ly + bdr >= panelH);
+            col = isBorder ? lerp(col, float3(0.28, 0.72, 0.92), 0.78) : (col * 0.24 + float3(0.015, 0.02, 0.03));
 
-            // 5 text rows (scale 2x -> 12x18 px cell pitch)
-            if (lx >= 12u && ly >= 10u && ly < 100u) {
-                uint rx = lx - 12u;
-                uint ry = ly - 10u;
-                uint row = ry / 18u;
-                uint subY = (ry % 18u) / 2u;
-                uint colIdx = rx / 12u;
-                uint subX = (rx % 12u) / 2u;
-                if (row < 5u && colIdx < 31u) {
+            uint txtX0 = 6u * sc, txtY0 = 5u * sc;
+            uint pitchX = 6u * sc, pitchY = 9u * sc;
+            if (lx >= txtX0 && ly >= txtY0 && ly < txtY0 + 5u * pitchY) {
+                uint rx = lx - txtX0;
+                uint ry = ly - txtY0;
+                uint row = ry / pitchY;
+                uint subY = (ry % pitchY) / sc;
+                uint colIdx = rx / pitchX;
+                uint subX = (rx % pitchX) / sc;
+                if (row < 5u && colIdx < 32u) {
                     uint ch = hudCharForRow(row, colIdx);
                     if (ch != 32u && sampleChar(ch, subX, subY)) {
+                        bool polHi = (gPolarizerMode != POL_OFF) || (gDebugView == VIEW_POLARIZER);
                         float3 txtCol = (row == 0u) ? float3(0.42, 0.92, 1.0) :
-                                        (row == 3u && ((gFlags & 1u) != 0u) && colIdx >= 23u) ? float3(1.0, 0.72, 0.25) :
+                                        (row == 1u && colIdx >= 28u) ? float3(0.45, 1.0, 0.65) :
+                                        (row == 3u && polHi && colIdx >= 23u) ? float3(1.0, 0.72, 0.25) :
+                                        (row == 4u && gBulletTime != 0u && colIdx >= 24u) ? float3(1.0, 0.45, 0.85) :
                                         float3(0.92, 0.95, 0.98);
                         col = txtCol;
                     }
                 }
             }
 
-            // Live stacked GPU pass timing bar (bottom of HUD panel: MPM=amber, SDF=cyan, Caustic=magenta, PT=green, Denoise=blue)
-            if (lx >= 12u && lx < panelW - 12u && ly >= 106u && ly < 118u) {
-                float barW = float(panelW - 24u);
-                float tPos = (float(lx - 12u) / barW) * 16.67; // 16.67 ms = 60 FPS full scale
+            // Live stacked GPU pass timing bar (MPM=amber, SDF=cyan, Caustic=magenta, Vol=violet, PT=green, Denoise=blue)
+            uint barX0 = 6u * sc, barX1 = panelW - 6u * sc;
+            uint barY0 = 54u * sc, barY1 = 60u * sc;
+            if (lx >= barX0 && lx < barX1 && ly >= barY0 && ly < barY1) {
+                float barW = float(barX1 - barX0);
+                float tPos = (float(lx - barX0) / barW) * 16.67;
                 float tMpm = gMpmMs;
                 float tSdf = tMpm + gSdfMs;
                 float tCau = tSdf + gCausticMs;
-                float tPt  = tCau + gRenderMs;
+                float tVol = tCau + gVolMs;
+                float tPt  = tVol + gRenderMs;
                 float tDen = tPt  + gDenoiseMs;
                 if (tPos < tMpm)      col = float3(0.95, 0.58, 0.18);
                 else if (tPos < tSdf) col = float3(0.20, 0.85, 0.92);
                 else if (tPos < tCau) col = float3(0.92, 0.32, 0.85);
+                else if (tPos < tVol) col = float3(0.68, 0.35, 1.00);
                 else if (tPos < tPt)  col = float3(0.28, 0.88, 0.45);
                 else if (tPos < tDen) col = float3(0.35, 0.55, 0.98);
                 else                  col = float3(0.10, 0.12, 0.16);

@@ -12,18 +12,21 @@ enum GpuTimerPass : uint32_t {
     PASS_SDF     = 2,
     PASS_CAUSTIC = 3,
     PASS_PT      = 4,
-    PASS_DENOISE = 5,
-    PASS_POST    = 6,
-    PASS_COUNT   = 7
+    PASS_VOL     = 5,
+    PASS_DENOISE = 6,
+    PASS_POST    = 7,
+    PASS_COUNT   = 8
 };
 
 struct AppConfig {
     BackendType backend         = BackendType::DX12;
-    uint32_t    width           = 1920;
-    uint32_t    height          = 1080;
+    uint32_t    width           = DEFAULT_WIDTH;
+    uint32_t    height          = DEFAULT_HEIGHT;
+    bool        customRes       = false;
     uint32_t    sceneId         = SCENE_SHATTER_LAB;
     uint32_t    particleCount   = DEFAULT_PARTICLES;
     uint32_t    benchmarkFrames = 0;
+    uint32_t    recordFrames    = 0;
     bool        captureMode     = false;
     bool        smokeTest       = false;
     bool        vsync           = false;
@@ -54,6 +57,7 @@ public:
     bool runSmokeTest();
     int  runBenchmark();
     int  runCapture();
+    int  runRecord();
     bool saveScreenshot(const std::string& path);
 
     bool shouldQuit() const { return m_quit; }
@@ -68,7 +72,7 @@ private:
     void recordSceneReset();
     void recordMpmSubstep(float dtSub, bool fullOptical);
     void recordFieldReconstruct();
-    void recordCaustics();
+    void recordCausticsAndVolume();
     void recordPathTraceAndDenoise();
 
     AppConfig m_cfg{};
@@ -91,25 +95,31 @@ private:
     BufferHandle m_brickHashKeys{};
     BufferHandle m_brickLUT{};
     BufferHandle m_brickCoords{};
+    BufferHandle m_prevRenderBricks{};
     BufferHandle m_brickMeta{};
     BufferHandle m_blockSums{};
     BufferHandle m_tileList{};
     BufferHandle m_coarseOcc{};
     BufferHandle m_emissiveList{};
 
-    // Sparse brick cell buffers (MAX_BRICKS * 64)
+    // Sparse cell arrays + 2x super-res 512x320x512 SDF
     BufferHandle  m_brickMassMom{};
     BufferHandle  m_brickAux{};
     BufferHandle  m_brickMat0{};
     BufferHandle  m_brickMat1{};
-    BufferHandle  m_brickSDF{};
     BufferHandle  m_brickOpt{};
-    TextureHandle m_texSdf3D{}; // Hardware-filtered 256x160x256 R16F 3D narrow-band SDF texture!
+    BufferHandle  m_fineDens{};
+    BufferHandle  m_fineShard{};
+    TextureHandle m_texSdf3D{}; // 512x320x512 R16F 3D narrow-band SDF
 
-    // Caustic photon hash grid buffers
-    BufferHandle m_photonKeys{};
-    BufferHandle m_photonCurr{};
-    BufferHandle m_photonHist{};
+    // Caustic photon hash grid + 3D volumetric scattering grid + 131K secondary particles
+    BufferHandle  m_photonKeys{};
+    BufferHandle  m_photonCurr{};
+    BufferHandle  m_photonHist{};
+    BufferHandle  m_volCurr{};
+    TextureHandle m_texVol3D{};     // 160x96x160 RGBA16F 3D volumetric photon beams + steam
+    BufferHandle  m_secPosLife{};
+    BufferHandle  m_secVelType{};
 
     // Resolution-dependent ReSTIR DI reservoirs & render targets
     BufferHandle  m_resBuf[2]{};
@@ -117,6 +127,7 @@ private:
     TextureHandle m_texRawSpec{};
     TextureHandle m_texGBuf0[2]{};
     TextureHandle m_texGBuf1{};
+    TextureHandle m_texVolScatter{}; // half-res RGBA16F volumetric raymarch result
     TextureHandle m_texHistDiff[2]{};
     TextureHandle m_texHistSpec[2]{};
     TextureHandle m_texAtrousDiff{};
@@ -138,8 +149,12 @@ private:
     PipelineHandle m_pipeGridOp{};
     PipelineHandle m_pipeGridThermal{};
     PipelineHandle m_pipeG2P{};
+    PipelineHandle m_pipeFineSplat{};
     PipelineHandle m_pipeFieldRecon{};
     PipelineHandle m_pipeCaustics{};
+    PipelineHandle m_pipeSecParticles{};
+    PipelineHandle m_pipeVolResolve{};
+    PipelineHandle m_pipeVolMarch{};
     PipelineHandle m_pipeSpectralPT{};
     PipelineHandle m_pipeSvgfTemporal{};
     PipelineHandle m_pipeSvgfAtrous{};
@@ -147,8 +162,8 @@ private:
     PipelineHandle m_pipeTonemapHud{};
 
     // Simulation & UI state
-    uint32_t m_width = 1920;
-    uint32_t m_height = 1080;
+    uint32_t m_width = DEFAULT_WIDTH;
+    uint32_t m_height = DEFAULT_HEIGHT;
     uint32_t m_frameIndex = 0;
     uint32_t m_sceneId = SCENE_SHATTER_LAB;
     uint32_t m_debugView = VIEW_FINAL;
@@ -156,11 +171,13 @@ private:
     uint32_t m_toolMat = MAT_GLASS;
     uint32_t m_diagMode = 0;
     uint32_t m_brushCursor = 0;
+    uint32_t m_pourCursor = 0;
 
     float m_toolRadius = 0.45f;
     float m_sunAzimuth = 0.62f;
     float m_sunElevation = 0.68f;
     float m_simTime = 0.0f;
+    float m_simDtFrame = 0.00288f;
     float m_exposure = 1.05f;
     float m_fpsSmooth = 60.0f;
     float m_frameMsSmooth = 16.6f;
@@ -169,10 +186,14 @@ private:
     Vec3  m_toolRayDir{0.0f, 0.0f, -1.0f};
     uint32_t m_mousePxX = 0;
     uint32_t m_mousePxY = 0;
+    float m_lensPosX = 0.37f;
+    float m_lensPosY = 0.56f;
+    float m_lensRadius = 0.24f;
     float m_lastMpmMs = 0.0f;
     bool  m_toolActive = false;
 
-    bool m_polarizer = false;
+    uint32_t m_polarizerMode = POL_OFF;
+    bool m_bulletTime = false;
     bool m_zeroG = false;
     bool m_paused = false;
     bool m_showHud = true;
