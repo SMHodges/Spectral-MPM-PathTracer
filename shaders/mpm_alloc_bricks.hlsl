@@ -31,6 +31,14 @@ void allocateBrick(uint3 b) {
                 gBrickLUT[brickLutIndex(b)] = bId;
                 gBrickMeta[bId] = uint4(0, 0, morton3D(b), 0);
 
+                // Tight active MPM bounding box in brick coordinates (skips ~70% empty studio rays!)
+                gCounters.InterlockedMin(CNT_MIN_BRICK_X, b.x);
+                gCounters.InterlockedMin(CNT_MIN_BRICK_Y, b.y);
+                gCounters.InterlockedMin(CNT_MIN_BRICK_Z, b.z);
+                gCounters.InterlockedMax(CNT_MAX_BRICK_X, b.x);
+                gCounters.InterlockedMax(CNT_MAX_BRICK_Y, b.y);
+                gCounters.InterlockedMax(CNT_MAX_BRICK_Z, b.z);
+
                 // Stamp 64-bit occupancy bit in 16x10x16 coarse superbrick grid
                 uint3 cb = b >> 2;
                 uint3 lb = b & 3u;

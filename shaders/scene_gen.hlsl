@@ -27,6 +27,40 @@ float initTemp(uint matId) {
     return 295.0;
 }
 
+// Deterministic 3D Voronoi cell ID in [1..48] for crisp polyhedral crystal cleavage planes
+uint computeVoronoiShard(float3 pos, uint matId) {
+    if (matId != MAT_GLASS && matId != MAT_ICE) return 0u;
+    // Spatial Voronoi lattice (~0.24m cell pitch -> realistic 15-30cm faceted crystal shards)
+    float3 p = pos * 4.2 + float3(17.3, 5.1, 11.7);
+    int3 base = int3(floor(p));
+    float bestD2 = 1e9;
+    uint bestId = 1u;
+    [unroll]
+    for (int dz = -1; dz <= 1; ++dz) {
+        [unroll]
+        for (int dy = -1; dy <= 1; ++dy) {
+            [unroll]
+            for (int dx = -1; dx <= 1; ++dx) {
+                int3 cell = base + int3(dx, dy, dz);
+                uint h = pcgHash(uint(cell.x + 128) * 73856093u ^ uint(cell.y + 128) * 19349663u ^ uint(cell.z + 128) * 83492791u);
+                float3 jitter = float3(
+                    float(h & 255u) / 255.0,
+                    float((h >> 8) & 255u) / 255.0,
+                    float((h >> 16) & 255u) / 255.0
+                );
+                float3 seed = float3(cell) + 0.15 + 0.70 * jitter;
+                float3 d = p - seed;
+                float d2 = dot(d, d);
+                if (d2 < bestD2) {
+                    bestD2 = d2;
+                    bestId = 1u + (h % 48u);
+                }
+            }
+        }
+    }
+    return bestId;
+}
+
 void writeParticle(uint idx, float3 pos, float3 vel, uint matId, float tempOverride, inout uint rng) {
     float rho = initDensity(matId);
     // Unit-normalized particle rest volume (cancels identically with mass = rho * restVol in MLS-MPM)
@@ -42,7 +76,8 @@ void writeParticle(uint idx, float3 pos, float3 vel, uint matId, float tempOverr
     m.f0 = float4(1.0, 0.0, 0.0, 0.0); // row 0, damage = 0
     m.f1 = float4(0.0, 1.0, 0.0, 1.0); // row 1, Jp = 1
     uint flaw = pcgHash(rng++) & 0xFFFu;
-    m.f2 = float4(0.0, 0.0, 1.0, asfloat(packMatFlags(matId, flaw, 0)));
+    uint shardId = computeVoronoiShard(pos, matId);
+    m.f2 = float4(0.0, 0.0, 1.0, asfloat(packMatFlags(matId, flaw, shardId)));
     m.c0 = float4(0.0, 0.0, 0.0, 0.0);
     m.c1 = float4(0.0, 0.0, 0.0, 0.0);
     m.c2 = float4(0.0, 0.0, 0.0, restVol);
@@ -97,6 +132,22 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         pos = clamp(pos, bMin + 0.08, bMax - 0.08);
         float3 vel = gToolDir.xyz * 2.2 + float3(rand01(rng) - 0.5, rand01(rng) - 0.5, rand01(rng) - 0.5) * 0.4;
         writeParticle(dst, pos, vel, gToolMat, -1.0, rng);
+        return;
+    }
+
+    // Mode 2: Scene 2 live pouring crucible stream (gently recycles molten reservoir range [0.60..0.93])
+    if (gPush.u0 == 2) {
+        if (tid >= gPush.u2) return;
+        uint moltenStart = uint(float(gNumParticles) * 0.60);
+        uint moltenRange = max(1u, uint(float(gNumParticles) * 0.33));
+        uint dst = moltenStart + ((gPush.u1 + tid) % moltenRange);
+        uint rng = pcgHash(dst ^ (gFrameIndex * 19349663u) ^ 0x7F4A7C15u);
+        // Pour cleanly from tilted crucible spout lip near (0.04, 1.92, 0.0)
+        float3 spout = float3(0.04, 1.92, 0.0);
+        float3 pos = sampleCylinderY(spout, 0.0, 0.13, 0.14, rng);
+        float sway = sin(gSimTime * 2.1) * 0.18;
+        float3 vel = float3(-0.32 + sway, -2.35, (rand01(rng) - 0.5) * 0.25);
+        writeParticle(dst, pos, vel, MAT_MOLTEN, 1660.0 + 180.0 * rand01(rng), rng);
         return;
     }
 
@@ -166,16 +217,16 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             matId = MAT_SNOW;
         } else if (frac < 0.93) {
             if (frac < 0.76) {
-                // Pouring incandescent molten crucible mass splashing over the glacial ice!
-                pos = sampleSphere(float3(0.0, 1.56, 0.0), 0.48, rng);
-                vel = float3(0.25, -2.2, 0.12);
+                // Pouring incandescent molten stream emerging from the overhead graphite crucible!
+                pos = sampleSphere(float3(0.04, 1.62, 0.0), 0.36, rng);
+                vel = float3(-0.22, -2.2, 0.08);
             } else {
                 // Streaming glowing molten glass column impacting the ice ridge
-                pos = sampleCylinderY(float3(0.0, 0.95, 0.0), 0.0, 0.22, 0.62, rng);
-                vel = float3(0.0, -2.6, 0.0);
+                pos = sampleCylinderY(float3(0.02, 1.02, 0.0), 0.0, 0.19, 0.68, rng);
+                vel = float3(-0.10, -2.6, 0.0);
             }
             matId = MAT_MOLTEN;
-            tempOvr = 1480.0 + 220.0 * rand01(rng);
+            tempOvr = 1520.0 + 240.0 * rand01(rng);
         } else {
             // Shallow clear turquoise meltwater pool around front of ice slab
             pos = sampleBox(float3(-1.25, 0.16, 0.98), float3(1.25, 0.34, 1.48), rng);

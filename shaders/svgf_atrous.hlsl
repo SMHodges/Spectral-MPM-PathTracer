@@ -81,7 +81,8 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             // while keeping rainbow caustics & sharp silhouettes crystal-crisp!
             if (doSpec && abs(dx) <= 1 && abs(dy) <= 1) {
                 float3 qSpec = gInSpec[q].rgb;
-                bool isRefrGlass = (abs(id0 - 8.0) < 0.5 || abs(id0 - 12.0) < 0.5);
+                uint uid = uint(round(id0)) & 127u;
+                bool isRefrGlass = (uid == 8u || uid == 12u);
                 float lumTol = isRefrGlass ? 0.65 : 0.20;
                 float dls = abs(lSpec0 - lum(qSpec)) / max(lumTol * (lSpec0 + 0.18), 0.05);
                 float ws = kw * exp(-dls * (isRefrGlass ? 1.2 : 2.5)) * (isRefrGlass ? 0.85 : 0.45);

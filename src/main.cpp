@@ -128,10 +128,11 @@ void printUsage() {
         "  --backend dx12|vk    Select GPU backend (default: dx12)\n"
         "  --scene 1|2|3        Starting showcase scene (default: 1)\n"
         "  --particles N        Particle count (default: 1048576, max: 4194304)\n"
-        "  --width W            Render width (default: 1920)\n"
-        "  --height H           Render height (default: 1080)\n"
+        "  --width W            Render width (default: 3840)\n"
+        "  --height H           Render height (default: 2160)\n"
         "  --benchmark N        Headless GPU benchmark for N frames\n"
-        "  --capture            Headless capture of all scenes & debug views to renders/\n"
+        "  --capture            Headless 4K capture of all scenes & debug views to renders/\n"
+        "  --record N           Headless N-frame orbit sequence capture to renders/seq_XXXX.png\n"
         "  --smoketest          Run headless dual-backend RHI smoke test\n"
         "  --vsync              Enable V-Sync\n"
     );
@@ -162,14 +163,20 @@ bool parseArgs(int argc, char** argv, AppConfig& cfg) {
             const char* v = nextStr();
             if (!v) return false;
             cfg.width = static_cast<uint32_t>(std::atoi(v));
+            cfg.customRes = true;
         } else if (a == "--height") {
             const char* v = nextStr();
             if (!v) return false;
             cfg.height = static_cast<uint32_t>(std::atoi(v));
+            cfg.customRes = true;
         } else if (a == "--benchmark") {
             const char* v = nextStr();
             if (!v) return false;
             cfg.benchmarkFrames = static_cast<uint32_t>(std::max(1, std::atoi(v)));
+        } else if (a == "--record") {
+            const char* v = nextStr();
+            if (!v) return false;
+            cfg.recordFrames = static_cast<uint32_t>(std::max(1, std::atoi(v)));
         } else if (a == "--capture") {
             cfg.captureMode = true;
         } else if (a == "--smoketest") {
@@ -193,7 +200,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    bool headless = (cfg.benchmarkFrames > 0) || cfg.captureMode || cfg.smokeTest;
+    bool headless = (cfg.benchmarkFrames > 0) || (cfg.recordFrames > 0) || cfg.captureMode || cfg.smokeTest;
 
     App app;
     if (headless) {
@@ -201,12 +208,26 @@ int main(int argc, char** argv) {
         int rc = 0;
         if (cfg.smokeTest) rc = app.runSmokeTest() ? 0 : 1;
         else if (cfg.benchmarkFrames > 0) rc = app.runBenchmark();
+        else if (cfg.recordFrames > 0) rc = app.runRecord();
         else if (cfg.captureMode) rc = app.runCapture();
         app.shutdown();
         return rc;
     }
 
     SetProcessDPIAware();
+    if (!cfg.customRes) {
+        // Fit default windowed mode cleanly to monitor work area (while F11 / headless defaults to native 4K)
+        RECT wa{};
+        if (SystemParametersInfoA(SPI_GETWORKAREA, 0, &wa, 0)) {
+            uint32_t maxW = static_cast<uint32_t>(std::max<LONG>(640, (wa.right - wa.left) - 40));
+            uint32_t maxH = static_cast<uint32_t>(std::max<LONG>(360, (wa.bottom - wa.top) - 60));
+            if (cfg.width > maxW || cfg.height > maxH) {
+                float s = std::min(float(maxW) / float(cfg.width), float(maxH) / float(cfg.height));
+                cfg.width  = std::max(640u, uint32_t(float(cfg.width) * s) & ~7u);
+                cfg.height = std::max(360u, uint32_t(float(cfg.height) * s) & ~7u);
+            }
+        }
+    }
     HINSTANCE hInst = GetModuleHandleA(nullptr);
     WNDCLASSEXA wc{};
     wc.cbSize = sizeof(wc);

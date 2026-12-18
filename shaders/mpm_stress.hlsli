@@ -53,17 +53,17 @@ void evalConstitutive(uint matId, float flaw, float temp, float dt, float Jp,
         float minSig     = min(sigP.x, min(sigP.y, sigP.z));
         sigmaDiff = maxTensile - minSig;
 
-        float critStress = 12.5 * flaw;
+        float critStress = 11.8 * flaw;
         if (maxTensile > critStress) {
             float excess = (maxTensile - critStress) / critStress;
-            damage = saturate(damage + dt * 280.0 * excess + 0.28 * saturate(excess));
+            damage = saturate(damage + dt * 290.0 * excess + 0.30 * saturate(excess));
         }
-        if (sigmaDiff > 28.0 * flaw) {
-            damage = saturate(damage + 0.40);
+        if (sigmaDiff > 27.0 * flaw) {
+            damage = saturate(damage + 0.42);
         }
 
         float gDeg = (1.0 - damage) * (1.0 - damage);
-        float muEff = mu * lerp(0.10, 1.0, gDeg);
+        float muEff = mu * lerp(0.05, 1.0, gDeg);
         float volTerm = (J >= 1.0) ? (lam * (J - 1.0) * gDeg) : (lam * (J - 1.0));
         P = 2.0 * muEff * (Fs - R) + volTerm * cofactor3(Fs);
         PFt = mul(P, transpose(Fs));

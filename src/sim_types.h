@@ -24,7 +24,22 @@ static constexpr uint32_t MAX_TILES = 131072;
 static constexpr uint32_t MAX_EMISSIVE_BRICKS = 8192;
 
 static constexpr uint32_t PHOTON_HASH_SIZE = 524288; // 512K spatial hash entries
-static constexpr uint32_t PHOTON_COUNT = 524288;     // 524K spectral caustic photons/frame (0.38ms on 3D R16F SDF!)
+static constexpr uint32_t PHOTON_COUNT = 524288;     // 524K spectral caustic photons/frame
+
+// 2x Super-Res narrow-band SDF grid (512x320x512 = 8x8x8 fine cells per coarse brick)
+static constexpr uint32_t FINE_X = GRID_X * 2; // 512
+static constexpr uint32_t FINE_Y = GRID_Y * 2; // 320
+static constexpr uint32_t FINE_Z = GRID_Z * 2; // 512
+static constexpr uint32_t FINE_BRICK_CELLS = 512; // 8*8*8
+
+// 3D volumetric scattering & photon beam grid (160x96x160)
+static constexpr uint32_t VOL_X = 160;
+static constexpr uint32_t VOL_Y = 96;
+static constexpr uint32_t VOL_Z = 160;
+static constexpr uint32_t VOL_CELLS = VOL_X * VOL_Y * VOL_Z; // 2,457,600
+
+// Secondary GPU ballistic particles (ember sparks, steam puffs, wave spray, crystal micro-shards)
+static constexpr uint32_t MAX_SEC_PARTICLES = 131072;
 
 static constexpr float DOMAIN_MIN_X = -4.0f;
 static constexpr float DOMAIN_MIN_Y =  0.0f;
@@ -34,9 +49,20 @@ static constexpr float DOMAIN_SIZE_Y = 5.0f;
 static constexpr float DOMAIN_SIZE_Z = 8.0f;
 static constexpr float GRID_DX = DOMAIN_SIZE_X / float(GRID_X); // 0.03125m
 static constexpr float GRID_INV_DX = float(GRID_X) / DOMAIN_SIZE_X; // 32.0
+static constexpr float FINE_DX = DOMAIN_SIZE_X / float(FINE_X); // 0.015625m
+static constexpr float FINE_INV_DX = float(FINE_X) / DOMAIN_SIZE_X; // 64.0
 
+static constexpr uint32_t DEFAULT_WIDTH = 3840;
+static constexpr uint32_t DEFAULT_HEIGHT = 2160;
 static constexpr uint32_t DEFAULT_PARTICLES = 1048576; // 1M
 static constexpr uint32_t MAX_PARTICLES = 4194304;     // 4M
+
+enum PolarizerMode : uint32_t {
+    POL_OFF  = 0,
+    POL_LENS = 1, // interactive circular Magic-Lens Polariscope
+    POL_FULL = 2, // full-screen crossed-polarizer analyzer
+    POL_COUNT = 3
+};
 
 enum MaterialId : uint32_t {
     MAT_GLASS  = 0, // optical crystal / flint glass (Corotated + brittle fracture + dispersion + birefringence)
@@ -136,6 +162,16 @@ struct alignas(16) FrameUniforms {
     uint32_t hudPhotonHits;
     uint32_t backendId;       // 0 = DX12, 1 = Vulkan
     uint32_t resetAccum;
+
+    // 4K optics & volumetric state (16-byte aligned)
+    uint32_t polarizerMode;   // 0 = OFF, 1 = LENS, 2 = FULL
+    uint32_t bulletTime;      // 0 = normal, 1 = 0.15x slow-mo
+    float    volMs;           // volumetric + secondary particle pass ms
+    float    lensRadius;      // Magic-Lens polariscope screen-height radius
+
+    float    lensPos[2];      // normalized [0..1] screen center of Magic-Lens polariscope
+    float    simDtFrame;      // actual physical dt advanced this frame (for accurate motion vectors)
+    float    padOpt;
 };
 static_assert(sizeof(FrameUniforms) % 16 == 0, "FrameUniforms must be 16-byte aligned");
 
@@ -149,11 +185,16 @@ struct GpuCounters {
     uint32_t dispBricks[3];   // (activeBricks, 1, 1)
     uint32_t dispTiles[3];    // (totalTiles, 1, 1)
     uint32_t dispBricks64[3]; // (ceil(activeBricks/64), 1, 1)
-    uint32_t activeParticles; // live particle count (can grow with material brush)
+    uint32_t activeParticles; // live particle count
     uint32_t prevActiveBricks;
     uint32_t pad0;            // aligns pickPos to byte offset 64
-    float    pickPos[4];      // xyz = world hit under mouse cursor, w = hit distance
-    uint32_t pad[12];
+    float    pickPos[4];      // xyz = world hit under mouse cursor, w = hit distance (offset 64..79)
+    uint32_t minBrick[3];     // tight active MPM brick AABB min (offset 80..91)
+    uint32_t maxBrick[3];     // tight active MPM brick AABB max (offset 92..103)
+    uint32_t prevRenderBricks;// brick count written into 512x SDF last frame (offset 104)
+    uint32_t dispPrevRender[3];// indirect args (max(prevRenderBricks,1), 1, 1) (offset 108..119)
+    uint32_t secCursor;       // ring-buffer cursor for secondary particles (offset 120)
+    uint32_t padLast;         // offset 124
 };
 static_assert(sizeof(GpuCounters) == 128, "GpuCounters must be 128 bytes");
 

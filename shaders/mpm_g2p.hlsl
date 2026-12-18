@@ -148,6 +148,17 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             }
         }
     } else if (matId == MAT_ICE) {
+        if (damage > 0.42 && !unpackCleaved(matFlags)) {
+            matFlags |= (1u << 22);
+            uint sid = unpackShardId(matFlags);
+            uint h = pcgHash(sid * 747796405u ^ 0x3C6EF372u);
+            float3 kick = normalize(float3(
+                float(h & 255u) / 127.5 - 1.0,
+                0.25 + float((h >> 8) & 255u) / 255.0,
+                float((h >> 16) & 255u) / 127.5 - 1.0
+            ));
+            newVel += kick * 0.72;
+        }
         if (damage > 0.75) {
             float3x3 U, V; float3 S;
             svd3(F, U, S, V);
@@ -167,6 +178,18 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             }
         }
     } else if (matId == MAT_GLASS) {
+        // Coherent Voronoi shard cleavage impulse: intact shards break cleanly along flat polyhedral planes!
+        if (damage > 0.54 && !unpackCleaved(matFlags)) {
+            matFlags |= (1u << 22);
+            uint sid = unpackShardId(matFlags);
+            uint h = pcgHash(sid * 2654435761u ^ 0x9E3779B9u);
+            float3 kick = normalize(float3(
+                -0.65 + (float(h & 255u) / 127.5 - 1.0) * 0.70,
+                0.35 + 0.80 * float((h >> 8) & 255u) / 255.0,
+                float((h >> 16) & 255u) / 127.5 - 1.0
+            ));
+            newVel += kick * 1.45;
+        }
         if (damage > 0.80) {
             float3x3 U, V; float3 S;
             svd3(F, U, S, V);

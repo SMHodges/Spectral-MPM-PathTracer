@@ -3,8 +3,8 @@
 
 #include "common.hlsli"
 
-// Ultra-fast hierarchical sparse brick DDA + Hardware 3D R16F Trilinear SDF traversal!
-// Replacing 8-tap software brickLUT gathers with 1-cycle Texture3D.SampleLevel cuts raymarch traffic ~6-8x.
+// Hierarchical sparse brick DDA + Tight Active-MPM AABB + Hardware 512x320x512 3D R16F Trilinear SDF
+// + Museum-grade procedural optical lab / foundry / wave-tank geometry.
 
 static const uint HIT_NONE     = 0;
 static const uint HIT_MPM      = 1;
@@ -15,6 +15,10 @@ static const uint HIT_TANKWALL = 5;
 static const uint HIT_WALL     = 6;
 static const uint HIT_LIGHT    = 7;
 static const uint HIT_FRAME    = 8;
+static const uint HIT_EMITTER  = 9;  // Scene 1 collimator lens / AR optic
+static const uint HIT_CRUCIBLE = 10; // Scene 2 pouring graphite crucible
+static const uint HIT_PADDLE   = 11; // Scene 3 oscillating acrylic wave paddle
+static const uint HIT_GOLD     = 12; // Scene 3 polished gold parabolic caustic reflector
 
 struct HitInfo {
     float  t;
@@ -28,8 +32,6 @@ struct HitInfo {
     float  damage;
 };
 
-static const float3 INV_DOMAIN_SIZE = float3(1.0 / 8.0, 1.0 / 5.0, 1.0 / 8.0);
-
 bool brickIsOccupied(uint3 b, StructuredBuffer<uint2> coarseOcc) {
     uint3 cb = b >> 2;
     uint3 lb = b & 3u;
@@ -39,15 +41,15 @@ bool brickIsOccupied(uint3 b, StructuredBuffer<uint2> coarseOcc) {
     return (bit < 32u) ? ((mask.x & (1u << bit)) != 0u) : ((mask.y & (1u << (bit - 32u))) != 0u);
 }
 
-// Single-cycle hardware 3D trilinear SDF fetch (Morton-swizzled in GPU texture cache!)
+// Single-cycle hardware 3D trilinear SDF fetch (512x320x512 R16F Morton-swizzled texture)
 float sampleSDF(float3 wp, Texture3D<float> sdfTex) {
     float3 uvw = (wp - DOMAIN_MIN) * INV_DOMAIN_SIZE;
     return sdfTex.SampleLevel(gLinearClamp, uvw, 0);
 }
 
-// 4-tap tetrahedron analytical gradient normal via hardware 3D TMU (only 4 texture fetches!)
+// 4-tap tetrahedron gradient normal tuned to 512x320x512 fine voxel pitch (2x sharper prism edges!)
 float3 sampleSDFNormal(float3 wp, Texture3D<float> sdfTex) {
-    float h = GRID_DX * 0.62;
+    float h = FINE_DX * 0.78;
     float3 k0 = float3( 1, -1, -1);
     float3 k1 = float3(-1, -1,  1);
     float3 k2 = float3(-1,  1, -1);
@@ -88,8 +90,60 @@ bool intersectAABB(float3 ro, float3 invRd, float3 bMin, float3 bMax, out float 
     return t1 > max(t0, 0.0);
 }
 
-// Hierarchical sparse brick DDA + hardware 3D R16F sphere-tracing
+// Fast analytic capped cylinder intersection along arbitrary unit axis
+bool intersectCappedCylinder(float3 ro, float3 rd, float3 p0, float3 axis, float len, float r,
+                             inout float bestT, out float3 outN, out float outU) {
+    outN = float3(0, 1, 0);
+    outU = 0.0;
+    float3 oc = ro - p0;
+    float rdA = dot(rd, axis);
+    float ocA = dot(oc, axis);
+    float3 dPerp = rd - axis * rdA;
+    float3 oPerp = oc - axis * ocA;
+
+    float a = dot(dPerp, dPerp);
+    float b = dot(oPerp, dPerp);
+    float c = dot(oPerp, oPerp) - r * r;
+    bool hitAny = false;
+
+    if (a > 1e-8) {
+        float disc = b * b - a * c;
+        if (disc > 0.0) {
+            float t = (-b - sqrt(disc)) / a;
+            if (t > 0.002 && t < bestT) {
+                float u = ocA + t * rdA;
+                if (u >= 0.0 && u <= len) {
+                    bestT = t;
+                    outU = u;
+                    outN = normalize(oPerp + dPerp * t);
+                    hitAny = true;
+                }
+            }
+        }
+    }
+    // End caps (u = 0 and u = len)
+    if (abs(rdA) > 1e-6) {
+        [unroll]
+        for (int cap = 0; cap < 2; ++cap) {
+            float capU = (cap == 0) ? 0.0 : len;
+            float t = (capU - ocA) / rdA;
+            if (t > 0.002 && t < bestT) {
+                float3 p = oc + rd * t - axis * capU;
+                if (dot(p, p) <= r * r) {
+                    bestT = t;
+                    outU = capU;
+                    outN = (cap == 0) ? -axis : axis;
+                    hitAny = true;
+                }
+            }
+        }
+    }
+    return hitAny;
+}
+
+// Hierarchical sparse brick DDA + Tight Active-MPM AABB + 512x320x512 3D R16F sphere-tracing
 bool traceMPMSurface(float3 ro, float3 rd, float tMax,
+                     float3 activeMin, float3 activeMax,
                      StructuredBuffer<uint> brickLUT, StructuredBuffer<uint2> coarseOcc,
                      Texture3D<float> sdfTex, StructuredBuffer<float4> brickOpt,
                      out HitInfo hit) {
@@ -98,11 +152,13 @@ bool traceMPMSurface(float3 ro, float3 rd, float tMax,
     hit.matId = 0; hit.pos = 0; hit.normal = float3(0,1,0);
     hit.temp = 295; hit.sigDiff = 0; hit.theta = 0; hit.damage = 0;
 
+    if (activeMin.x >= activeMax.x) return false;
+
     float3 safeRd = select(abs(rd) < 1e-6, select(rd >= 0.0, float3(1e-6,1e-6,1e-6), float3(-1e-6,-1e-6,-1e-6)), rd);
     float3 invRd = 1.0 / safeRd;
 
     float tEnter, tExit;
-    if (!intersectAABB(ro, invRd, DOMAIN_MIN, DOMAIN_MAX, tEnter, tExit)) return false;
+    if (!intersectAABB(ro, invRd, activeMin, activeMax, tEnter, tExit)) return false;
 
     float t = max(tEnter, 0.002);
     float tLimit = min(tExit, tMax);
@@ -122,7 +178,7 @@ bool traceMPMSurface(float3 ro, float3 rd, float tMax,
     float prevT = t;
 
     [loop]
-    for (int dda = 0; dda < 128; ++dda) {
+    for (int dda = 0; dda < 112; ++dda) {
         if (t >= tLimit) break;
         float tCellExit = min(min(tNext.x, tNext.y), min(tNext.z, tLimit));
 
@@ -132,11 +188,10 @@ bool traceMPMSurface(float3 ro, float3 rd, float tMax,
             if (brickIsOccupied(uint3(b), coarseOcc)) {
                 float tm = t;
                 [loop]
-                for (int s = 0; s < 9 && tm < tCellExit; ++s) {
+                for (int s = 0; s < 11 && tm < tCellExit; ++s) {
                     float d = sampleSDF(ro + rd * tm, sdfTex);
                     if (d <= 0.0) {
-                        // 3-step binary root refinement using hardware 3D TMU
-                        float loT = max(prevT, tm - GRID_DX * 0.70);
+                        float loT = max(prevT, tm - FINE_DX * 1.15);
                         float hiT = tm;
                         [unroll]
                         for (int r = 0; r < 3; ++r) {
@@ -150,12 +205,12 @@ bool traceMPMSurface(float3 ro, float3 rd, float tMax,
                         hit.kind = HIT_MPM;
                         hit.pos = hp;
                         hit.normal = sampleSDFNormal(hp, sdfTex);
-                        sampleOpticalField(hp - hit.normal * (GRID_DX * 0.50), brickLUT, brickOpt,
+                        sampleOpticalField(hp - hit.normal * (FINE_DX * 0.85), brickLUT, brickOpt,
                                            hit.matId, hit.temp, hit.sigDiff, hit.theta, hit.damage);
                         return true;
                     }
                     prevT = tm;
-                    tm += max(d * 0.85, GRID_DX * 0.38);
+                    tm += max(d * 0.90, FINE_DX * 0.68);
                 }
             }
         }
@@ -172,14 +227,17 @@ bool traceMPMSurface(float3 ro, float3 rd, float tMax,
     return false;
 }
 
-// Blazing-fast hardware 3D TMU shadow ray against MPM bricks
+// Fast tight-AABB shadow ray against MPM bricks
 float traceMPMShadow(float3 ro, float3 rd, float tMax,
+                     float3 activeMin, float3 activeMax,
                      StructuredBuffer<uint> brickLUT, StructuredBuffer<uint2> coarseOcc,
                      Texture3D<float> sdfTex, StructuredBuffer<float4> brickOpt) {
+    if (activeMin.x >= activeMax.x) return 1.0;
+
     float3 safeRd = select(abs(rd) < 1e-6, select(rd >= 0.0, float3(1e-6,1e-6,1e-6), float3(-1e-6,-1e-6,-1e-6)), rd);
     float3 invRd = 1.0 / safeRd;
     float tEnter, tExit;
-    if (!intersectAABB(ro, invRd, DOMAIN_MIN, DOMAIN_MAX, tEnter, tExit)) return 1.0;
+    if (!intersectAABB(ro, invRd, activeMin, activeMax, tEnter, tExit)) return 1.0;
     float t = max(tEnter, 0.005);
     float tLimit = min(tExit, tMax);
     if (t >= tLimit) return 1.0;
@@ -194,7 +252,7 @@ float traceMPMShadow(float3 ro, float3 rd, float tMax,
     float3 tNext = (nextBound - ro) * invRd;
 
     [loop]
-    for (int dda = 0; dda < 80; ++dda) {
+    for (int dda = 0; dda < 72; ++dda) {
         if (t >= tLimit) break;
         float tCellExit = min(min(tNext.x, tNext.y), min(tNext.z, tLimit));
         if (b.x >= 0 && b.y >= 0 && b.z >= 0 &&
@@ -202,7 +260,7 @@ float traceMPMShadow(float3 ro, float3 rd, float tMax,
             if (brickIsOccupied(uint3(b), coarseOcc)) {
                 float tm = t;
                 [loop]
-                for (int s = 0; s < 5 && tm < tCellExit; ++s) {
+                for (int s = 0; s < 4 && tm < tCellExit; ++s) {
                     float3 wp = ro + rd * tm;
                     float d = sampleSDF(wp, sdfTex);
                     if (d <= 0.0) {
@@ -212,7 +270,7 @@ float traceMPMShadow(float3 ro, float3 rd, float tMax,
                         if (matId == MAT_ICE) return 0.10;
                         return 0.0;
                     }
-                    tm += max(d * 0.9, GRID_DX * 0.75);
+                    tm += max(d * 0.95, GRID_DX * 0.92);
                 }
             }
         }
@@ -226,7 +284,7 @@ float traceMPMShadow(float3 ro, float3 rd, float tMax,
     return 1.0;
 }
 
-// Fast hardware-3D-SDF interior volume march (integrates stress retardance, damage & path length!)
+// Hardware-3D-SDF interior volume march (resolves thin 3cm glass shards & thick wave crests!)
 struct InteriorIntegral {
     bool   exited;
     float  dist;
@@ -253,18 +311,17 @@ InteriorIntegral marchMPMInterior(float3 ro, float3 rd, float maxDist,
     res.damageInt = 0.0;
     res.avgTemp = 295.0;
 
-    float t = GRID_DX * 0.65;
-    float step = GRID_DX * 0.85;
+    float t = FINE_DX * 1.15;
+    float step = FINE_DX * 1.35;
     float2 dirAcc = float2(0, 0);
     float tempAcc = 0.0;
     float lenAcc = 0.0;
 
     [loop]
-    for (int i = 0; i < 56 && t < maxDist; ++i) {
+    for (int i = 0; i < 48 && t < maxDist; ++i) {
         float3 wp = ro + rd * t;
         float d = sampleSDF(wp, sdfTex);
 
-        // Skip brickOpt buffer loads completely for water/caustics that don't need stress integration -> 2x faster!
         if (needOptIntegral) {
             float4 opt = sampleOptCell(wp, brickLUT, brickOpt);
             res.stressInt += opt.y * step;
@@ -294,7 +351,7 @@ InteriorIntegral marchMPMInterior(float3 ro, float3 rd, float maxDist,
             return res;
         }
 
-        step = clamp(max(abs(d) * 1.25, GRID_DX * 0.85), GRID_DX * 0.85, GRID_DX * 3.4);
+        step = clamp(max(abs(d) * 1.45, FINE_DX * 1.45), FINE_DX * 1.45, GRID_DX * 3.6);
         t += step;
     }
 
@@ -305,7 +362,7 @@ InteriorIntegral marchMPMInterior(float3 ro, float3 rd, float maxDist,
     return res;
 }
 
-// Procedural optical lab / foundry / wave-tank architectural geometry
+// Museum-grade procedural optical lab / foundry / wave-tank geometry (zero external assets!)
 void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
     // 1. Floor (optical breadboard / basalt hearth / travertine tank bed)
     if (rd.y < -1e-5) {
@@ -335,27 +392,66 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
         }
     }
 
-    // 3. Scene 1: Angled optical studio mirror with brushed aluminum bezel
+    // 3. Scene 1: Gimbal-mounted optical mirror + Thorlabs mounting posts + Laser Collimator emitter housing
     if (gSceneId == 0) {
         float3 mCenter = float3(-0.08, 1.32, -2.12);
         float3 mNorm   = normalize(float3(0.18, -0.05, 0.98));
+        float3 mRight  = normalize(cross(float3(0,1,0), mNorm));
+        float3 mUp     = cross(mNorm, mRight);
+
         float denom = dot(rd, mNorm);
         if (abs(denom) > 1e-5) {
             float tm = dot(mCenter - ro, mNorm) / denom;
             if (tm > 0.001 && tm < hit.t) {
                 float3 mp = ro + rd * tm;
                 float3 rel = mp - mCenter;
-                float3 mRight = normalize(cross(float3(0,1,0), mNorm));
-                float3 mUp    = cross(mNorm, mRight);
                 float u = dot(rel, mRight);
                 float v = dot(rel, mUp);
                 if (abs(u) < 1.72 && abs(v) < 1.18) {
                     hit.t = tm;
-                    hit.kind = (abs(u) > 1.63 || abs(v) > 1.09) ? HIT_FRAME : HIT_MIRROR;
+                    hit.kind = (abs(u) > 1.62 || abs(v) > 1.08) ? HIT_FRAME : HIT_MIRROR;
                     hit.pos = mp;
                     hit.normal = (denom < 0.0) ? mNorm : -mNorm;
                 }
             }
+        }
+
+        // Two brushed-steel pedestal clamps supporting the bottom outer edges behind the mirror frame
+        [unroll]
+        for (int pIdx = 0; pIdx < 2; ++pIdx) {
+            float sgn = (pIdx == 0) ? -1.52 : 1.52;
+            float3 postBase = mCenter + mRight * sgn - mNorm * 0.08;
+            postBase.y = 0.14;
+            float3 pN; float pU;
+            float bestT = hit.t;
+            if (intersectCappedCylinder(ro, rd, postBase, float3(0,1,0), 0.12, 0.11, bestT, pN, pU)) {
+                hit.t = bestT; hit.kind = HIT_FRAME; hit.pos = ro + rd * bestT; hit.normal = pN;
+            }
+            if (intersectCappedCylinder(ro, rd, postBase, float3(0,1,0), 0.34, 0.048, bestT, pN, pU)) {
+                hit.t = bestT; hit.kind = HIT_FRAME; hit.pos = ro + rd * bestT; hit.normal = pN;
+            }
+        }
+
+        // Precision Xenon / Laser Collimator Emitter Housing aimed into the glass prism!
+        float3 colAxis = normalize(gSpotDir.xyz);
+        float3 colBack = gSpotPos.xyz - colAxis * 0.44;
+        float3 cN; float cU;
+        float bestT = hit.t;
+        if (intersectCappedCylinder(ro, rd, colBack, colAxis, 0.44, 0.135, bestT, cN, cU)) {
+            hit.t = bestT;
+            hit.pos = ro + rd * bestT;
+            hit.normal = cN;
+            // Front circular aperture lens glows bright spectral white; anodized body gets metallic cooling ribs
+            hit.kind = (cU > 0.432) ? HIT_EMITTER : HIT_FRAME;
+        }
+        // Vertical stand post holding collimator housing to optical table
+        float3 standBase = float3(colBack.x, 0.14, colBack.z);
+        float standH = max(0.2, colBack.y - 0.14);
+        if (intersectCappedCylinder(ro, rd, standBase, float3(0,1,0), standH, 0.036, bestT, cN, cU)) {
+            hit.t = bestT; hit.kind = HIT_FRAME; hit.pos = ro + rd * bestT; hit.normal = cN;
+        }
+        if (intersectCappedCylinder(ro, rd, standBase, float3(0,1,0), 0.06, 0.14, bestT, cN, cU)) {
+            hit.t = bestT; hit.kind = HIT_FRAME; hit.pos = ro + rd * bestT; hit.normal = cN;
         }
     }
 
@@ -378,7 +474,28 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
         }
     }
 
-    // 5. Scene 3: Wave Tank brushed aluminum corner frame & top rail
+    // 5. Scene 2: Suspended tilted graphite/ceramic foundry pouring crucible!
+    if (gSceneId == 1) {
+        float3 cBase = float3(0.42, 2.38, 0.0);
+        float3 cAxis = normalize(float3(-0.62, -0.78, 0.0));
+        float3 cN; float cU;
+        float bestT = hit.t;
+        if (intersectCappedCylinder(ro, rd, cBase, cAxis, 0.62, 0.28, bestT, cN, cU)) {
+            hit.t = bestT;
+            hit.pos = ro + rd * bestT;
+            hit.normal = cN;
+            // Inner glowing molten mouth at pouring lip (cU > 0.61)
+            hit.kind = HIT_CRUCIBLE;
+            hit.temp = (cU > 0.61) ? 1680.0 : 420.0;
+        }
+        // Forged iron bail/support rod suspending crucible overhead
+        float3 rodBase = float3(0.42, 2.52, 0.0);
+        if (intersectCappedCylinder(ro, rd, rodBase, float3(0,1,0), 1.90, 0.032, bestT, cN, cU)) {
+            hit.t = bestT; hit.kind = HIT_FRAME; hit.pos = ro + rd * bestT; hit.normal = cN;
+        }
+    }
+
+    // 6. Scene 3: Wave Tank brushed aluminum frame, glass aquarium rim, oscillating wave paddle & gold reflector!
     if (gSceneId == 2) {
         float3 safeRd = select(abs(rd) < 1e-6, float3(1e-6,1e-6,1e-6), rd);
         float3 invRd = 1.0 / safeRd;
@@ -405,9 +522,64 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
                 }
             }
         }
+
+        // Sleek brushed satin-aluminum wave-maker actuator paddle on left end of tank
+        float padX, padVx;
+        getWavePaddle(gSimTime, padX, padVx);
+        float3 pMin = float3(padX - 0.045, 0.16, -1.52);
+        float3 pMax = float3(padX + 0.008, 1.28,  1.52);
+        float pt0, pt1;
+        if (intersectAABB(ro, invRd, pMin, pMax, pt0, pt1)) {
+            float tp = (pt0 > 0.002) ? pt0 : pt1;
+            if (tp > 0.002 && tp < hit.t) {
+                float3 pp = ro + rd * tp;
+                hit.t = tp;
+                hit.kind = HIT_FRAME;
+                hit.pos = pp;
+                float3 n = float3(1, 0, 0);
+                if (abs(pp.y - 1.28) < 0.012) n = float3(0, 1, 0);
+                else if (abs(abs(pp.z) - 1.52) < 0.012) n = float3(0, 0, sign(pp.z));
+                else n = float3((pp.x < padX - 0.018) ? -1.0 : 1.0, 0, 0);
+                hit.normal = (dot(n, rd) < 0.0) ? n : -n;
+            }
+        }
+
+        // Polished gold concave curved caustic reflector strip resting on right-back floor
+        float3 gCenter = float3(1.52, 0.42, -1.12);
+        float gR = 0.56;
+        float2 oc2 = ro.xz - gCenter.xz;
+        float2 rd2 = rd.xz;
+        float qa = dot(rd2, rd2);
+        if (qa > 1e-6) {
+            float qb = dot(oc2, rd2);
+            float qc = dot(oc2, oc2) - gR * gR;
+            float qd = qb * qb - qa * qc;
+            if (qd > 0.0) {
+                float sq = sqrt(qd);
+                float tCand[2] = { (-qb - sq) / qa, (-qb + sq) / qa };
+                [unroll]
+                for (int c = 0; c < 2; ++c) {
+                    float tg = tCand[c];
+                    if (tg > 0.002 && tg < hit.t) {
+                        float3 gp = ro + rd * tg;
+                        if (gp.y >= 0.14 && gp.y <= 0.62) {
+                            float2 rel = normalize(gp.xz - gCenter.xz);
+                            // Back arc facing forward-left toward sun & camera (smooth concave mirror!)
+                            if (rel.y < -0.18 && rel.x > -0.55) {
+                                hit.t = tg;
+                                hit.kind = HIT_GOLD;
+                                hit.pos = gp;
+                                float3 n = float3(-rel.x, 0.0, -rel.y);
+                                hit.normal = (dot(n, rd) < 0.0) ? n : -n;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    // 6. Full seamless studio rear & side backdrop walls (no awkward cropped wall corners!)
+    // 7. Full seamless studio rear & side backdrop walls
     if (rd.z < -1e-5) {
         float tz = (-3.75 - ro.z) / rd.z;
         if (tz > 0.001 && tz < hit.t) {
@@ -421,7 +593,6 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
         }
     }
     if (gSceneId == 1 && rd.x > 1e-5) {
-        // Right foundry chamber wall enclosing Scene 2 cleanly
         float tx = (4.20 - ro.x) / rd.x;
         if (tx > 0.001 && tx < hit.t) {
             float3 wp = ro + rd * tx;
@@ -436,6 +607,7 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
 }
 
 bool traceScene(float3 ro, float3 rd, float tMax,
+                float3 activeMin, float3 activeMax,
                 StructuredBuffer<uint> brickLUT, StructuredBuffer<uint2> coarseOcc,
                 Texture3D<float> sdfTex, StructuredBuffer<float4> brickOpt,
                 out HitInfo hit) {
@@ -447,7 +619,7 @@ bool traceScene(float3 ro, float3 rd, float tMax,
     traceLabGeometry(ro, rd, tMax, hit);
 
     HitInfo mpmHit;
-    if (traceMPMSurface(ro, rd, hit.t, brickLUT, coarseOcc, sdfTex, brickOpt, mpmHit)) {
+    if (traceMPMSurface(ro, rd, hit.t, activeMin, activeMax, brickLUT, coarseOcc, sdfTex, brickOpt, mpmHit)) {
         hit = mpmHit;
     }
     return hit.kind != HIT_NONE;
