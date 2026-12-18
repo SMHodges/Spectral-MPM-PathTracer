@@ -16,11 +16,11 @@ Real-time 4K GPU multi-material thermo-mechanical MLS-MPM continuum physics engi
     5. **Hyperelastic Photoelastic Gel**: Compressible Neo-Hookean rubber displaying live stress-induced birefringence fringes under polarized light.
     6. **Molten Glass / Magma**: High-temperature thermo-viscoplastic fluid emitting Planck blackbody radiation, pouring live from a foundry crucible, spawning ember sparks and curl-noise steam plumes on contact with ice/water, and quenching into iridescent tempered glass.
 - **4K Spectral, Polarized, Caustic & Volumetric Path Tracing**:
-  - **2x Super-Res `512x320x512` `R16F` 3D SDF**: anisotropic particle splatting + `10x10x10` groupshared 27-tap crack-preserving bilateral filter (smooth water & snow, razor-sharp 60-deg prism facets, zero bridging across fractured Voronoi shards) with sparse previous-brick clear.
-  - **Hero-wavelength + 3-wavelength Sellmeier dispersion**: 4-wavelength stratified spectral transport (`380-780 nm`), deterministic 3-wavelength chromatic prism exit splitting, Airy thin-film interference (AR coatings & tempered obsidian iridescence), Beer-Lambert absorption, and CIE 1931 XYZ to ACES filmic sRGB conversion.
-  - **Real-time caustics & 3D volumetric photon shafts**: 524K spectral photons/frame deposit surface caustics into a spatial hash grid (2x2 tangent filtering) AND scatter into a `160x96x160` `RGBA16F` 3D volume grid for floating rainbow laser shafts, Snell-refracted underwater sunbeam god-rays, and firelit quench steam.
+  - **2x Super-Res `512x320x512` `R16F` 3D SDF**: anisotropic particle splatting + `10x10x10` crack-preserving bilateral filter + `12x12x12` shared-memory dual-pass liquid-mirror smoothing (keeps glass/ice prisms & Voronoi shards razor-sharp while smoothing water, snow, and molten streams) with sparse previous-brick clear.
+  - **Zero-grain spectral transport & optics**: deterministic primary Fresnel reflection/refraction split, rich procedural studio HDRI softboxes/sky dome, 4-wavelength stratified spectral transport (`380-780 nm`), deterministic 3-wavelength Sellmeier chromatic prism exit splitting, Airy thin-film interference (AR coatings & temperature-driven tempered obsidian), Beer-Lambert absorption, and CIE 1931 XYZ to ACES filmic sRGB conversion.
+  - **Real-time 1M caustics & 3D volumetric photon shafts**: 1,048,576 spectral photons/frame with 2x2 bilinear tangent splatting and density-adaptive sparse-cell filtering deposit noise-free rainbow caustics AND scatter into a `160x96x160` `RGBA16F` 3D volume grid for floating rainbow laser shafts, Snell-refracted underwater sunbeam god-rays, and firelit quench steam.
   - **Stokes-Mueller polarization & Magic-Lens Polariscope (`O`)**: cycles `OFF` -> interactive circular **Magic-Lens Polariscope** (reveals live Cauchy stress birefringence inside a physical analyzer ring) -> `FULL` crossed-polarizer view.
-  - **ReSTIR DI + GI + SSS + SVGF**: ReSTIR direct lighting over sun, collimator beam, overhead softbox, and live molten-glass bricks, plus multi-bounce GI, volumetric SSS, motion-vector SVGF temporal + 2-pass a-trous denoising, and multi-mip HDR spectral bloom.
+  - **ReSTIR DI + GI + SSS + 4K SVGF**: 5-candidate ReSTIR direct lighting with finite-area molten falloff over sun, collimator beam, overhead softbox, and live molten-glass bricks, plus multi-bounce GI, volumetric SSS, motion-vector SVGF temporal + 3-pass a-trous denoising (`step = 1, 3, 6`), and multi-mip HDR spectral bloom.
 
 ## Build
 
@@ -74,25 +74,25 @@ Or invoke the binary directly:
 
 ## Performance (RTX 5090, Native 4K `3840x2160`)
 
-Measured via `--benchmark 60` at native 4K (`3840x2160`, 4 MLS-MPM substeps/frame, `512x320x512` `R16F` SDF, 524K spectral caustic + volumetric photons, 131K secondary particles, hero-wavelength polarized PT + half-res volumetric raymarch + SVGF + spectral bloom + 4K HUD):
+Measured via `--benchmark 60` at native 4K (`3840x2160`, 5 MLS-MPM substeps/frame with low-viscosity `gamma=7` Tait EOS water, `512x320x512` material-adaptive `R16F` SDF, 1M bilinear-splat spectral caustic + volumetric photons, 131K secondary particles, deterministic-Fresnel hero-wavelength polarized PT + half-res volumetric raymarch + 3-pass 4K SVGF + spectral bloom + 4K HUD):
 
 | Workload | DX12 | Vulkan 1.3 |
 |---|---:|---:|
-| Scene 1 — Optical Shatter & Stress Lab (4K, 1M particles) | 15.42 ms (64.9 FPS) | 11.02 ms (90.7 FPS) |
-| Scene 2 — Molten Glass & Ice Foundry (4K, 1M particles) | 12.35 ms (81.0 FPS) | 11.34 ms (88.2 FPS) |
-| Scene 3 — Wave Tank & Submerged Crystals (4K, 1M particles) | 14.75 ms (67.8 FPS) | 11.23 ms (89.0 FPS) |
-| Scene 1 — High-Density Stress Test (4K, 4.19M particles) | 23.05 ms (43.4 FPS) | 21.01 ms (47.6 FPS) |
-| Scene 1 — Scaled 1080p Reference (1920x1080, 1M particles) | 6.65 ms (150.3 FPS) | 6.07 ms (164.7 FPS) |
+| Scene 1 — Optical Shatter & Stress Lab (4K, 1M particles) | 17.40 ms (57.5 FPS) | 13.54 ms (73.8 FPS) |
+| Scene 2 — Molten Glass & Ice Foundry (4K, 1M particles) | 13.54 ms (73.8 FPS) | 13.12 ms (76.2 FPS) |
+| Scene 3 — Wave Tank & Submerged Crystals (4K, 1M particles) | 14.54 ms (68.8 FPS) | 12.33 ms (81.1 FPS) |
+| Scene 1 — High-Density Stress Test (4K, 4.19M particles) | 25.80 ms (38.8 FPS) | 24.14 ms (41.4 FPS) |
+| Scene 1 — Scaled 1080p Reference (1920x1080, 1M particles) | 7.81 ms (128.1 FPS) | 6.77 ms (147.7 FPS) |
 
-Per-pass native 4K GPU breakdown on Scene 1 (`1,048,576` particles, `2,083` active `4x4x4` bricks on both backends):
+Per-pass native 4K GPU breakdown on Scene 3 (`1,048,576` particles, `7,045` active `4x4x4` bricks on both backends, `524K` caustic deposits/frame):
 
 | Pass | DX12 | Vulkan 1.3 |
 |---|---:|---:|
-| MPM Physics (4 substeps, 1M particles) | 2.18 ms | 2.60 ms |
-| 512x320x512 SDF Recon + Optical Field | 0.37 ms | 0.37 ms |
-| Caustics (524K photons) + 3D Volume + SecP | 0.50 ms | 0.47 ms |
-| 4K Hero-Wavelength Polarized Path Tracer | 10.83 ms | 6.10 ms |
+| MPM Physics (5 substeps, 1M particles) | 2.95 ms | 3.52 ms |
+| 512x320x512 Liquid-Mirror / Crystal SDF Recon | 0.68 ms | 0.65 ms |
+| 1M Caustic Photons + 3D Volume + SecP | 0.68 ms | 0.64 ms |
+| 4K Deterministic-Fresnel Spectral Path Tracer | 8.05 ms | 5.55 ms |
 | Half-Res VolMarch + Secondary Particle Streaks | 0.10 ms | 0.10 ms |
-| 4K SVGF Temporal + 2x A-Trous Denoiser | 1.28 ms | 1.20 ms |
-| 4K Spectral Bloom + Tonemap + HUD | 0.16 ms | 0.19 ms |
-| **Total 4K Frame Time** | **15.42 ms (64.9 FPS)** | **11.02 ms (90.7 FPS)** |
+| 4K SVGF Temporal + 3x A-Trous Denoiser | 1.91 ms | 1.76 ms |
+| 4K Spectral Bloom + Tonemap + HUD | 0.16 ms | 0.18 ms |
+| **Total 4K Frame Time** | **14.54 ms (68.8 FPS)** | **12.33 ms (81.1 FPS)** |

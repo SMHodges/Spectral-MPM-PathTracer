@@ -23,14 +23,16 @@ void evalConstitutive(uint matId, float flaw, float temp, float dt, float Jp,
     sigmaDiff = 0.0;
 
     if (matId == MAT_WATER) {
-        // Fast path: weakly compressible Tait EOS liquid (skips 3x3 SVD)
-        float Jw = clamp(Jp, 0.72, 1.30);
+        // Crisp low-viscosity gamma=7 Tait EOS water (incompressible, lively curling wave crests!)
+        float Jw = clamp(Jp, 0.78, 1.25);
         J = Jw;
         float invJ = 1.0 / Jw;
-        float pressure = max(0.0, 28.0 * (invJ * invJ * invJ - 1.0));
+        float invJ2 = invJ * invJ;
+        float invJ7 = invJ2 * invJ2 * invJ2 * invJ;
+        float pressure = clamp(24.0 * (invJ7 - 1.0), 0.0, 62.0);
         float3x3 symC = 0.5 * (C + transpose(C));
-        PFt = float3x3(-pressure, 0, 0, 0, -pressure, 0, 0, 0, -pressure) + 0.16 * symC;
-        sigmaDiff = pressure * 0.15;
+        PFt = float3x3(-pressure, 0, 0, 0, -pressure, 0, 0, 0, -pressure) + 0.022 * symC;
+        sigmaDiff = pressure * 0.12;
         return;
     }
 

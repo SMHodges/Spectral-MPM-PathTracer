@@ -93,7 +93,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         float4 v = gVolTex.SampleLevel(gLinearClamp, uvw, 0);
 
         float3 beamRGB = v.rgb * beamGain;
-        float  steamD  = v.a;
+        float  steamD  = v.a * smoothstep(2.55, 1.75, wp.y); // keeps upper crucible silhouette sharp & crisp!
 
         if (steamD > 0.002) {
             // Physically grounded dual-lit volumetric steam (warm molten under-glow + cool sky/sun top scatter!)

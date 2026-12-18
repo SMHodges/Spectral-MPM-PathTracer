@@ -24,7 +24,7 @@ static constexpr uint32_t MAX_TILES = 131072;
 static constexpr uint32_t MAX_EMISSIVE_BRICKS = 8192;
 
 static constexpr uint32_t PHOTON_HASH_SIZE = 524288; // 512K spatial hash entries
-static constexpr uint32_t PHOTON_COUNT = 524288;     // 524K spectral caustic photons/frame
+static constexpr uint32_t PHOTON_COUNT = 1048576;    // 1M spectral caustic + volumetric photons/frame
 
 // 2x Super-Res narrow-band SDF grid (512x320x512 = 8x8x8 fine cells per coarse brick)
 static constexpr uint32_t FINE_X = GRID_X * 2; // 512

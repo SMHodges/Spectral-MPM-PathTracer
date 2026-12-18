@@ -234,40 +234,50 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             tempOvr = 278.0;
         }
     } else {
-        // Scenario 3: Wave Tank & Submerged Crystal Caustics (strictly disjoint volumes!)
-        if (frac < 0.66) {
-            if (frac < 0.42) {
-                // Tall breaking wave column on left half [-2.52, -0.72]
-                pos = sampleBox(float3(-2.52, 0.16, -1.42), float3(-0.72, 1.62, 1.42), rng);
-                vel = float3(1.35, 0.0, 0.0);
+        // Scenario 3: Wave Tank & Submerged Crystal Caustics (sculpted plunging surf wave + crystal lagoon!)
+        if (frac < 0.68) {
+            if (frac < 0.40) {
+                // Sculpted forward-sloping ocean surf swell ramping cleanly to a plunging crest at x ~ -1.35!
+                float u = rand01(rng);
+                float v = rand01(rng);
+                float w = rand01(rng);
+                float wx = lerp(-2.50, -0.58, u);
+                // Smooth steepening wave profile: deeper trough on left, high curling crest on right face
+                float crest = exp(-pow((wx + 1.28) / 0.62, 2.0));
+                float maxH = lerp(0.88, 1.66, crest) * smoothstep(-0.52, -0.95, wx) + 0.56 * smoothstep(-0.95, -0.52, wx);
+                float wy = lerp(0.16, maxH, v);
+                float wz = lerp(-1.44, 1.44, w);
+                pos = float3(wx, wy, wz);
+                // Plunging wave kinematics: faster horizontal surge + slight upward curl near top crest!
+                float topFrac = saturate((wy - 0.58) / 1.05);
+                vel = float3(1.15 + 1.85 * topFrac * crest, 0.38 * topFrac * (1.0 - u), 0.0);
             } else {
-                // Shallow water pool on right half [-0.70, 2.52], shifted out of submerged glass prisms
-                pos = sampleBox(float3(-0.70, 0.16, -1.42), float3(2.52, 0.56, 1.42), rng);
-                // Keep water clear of prism cores so initial density is uniform
-                if (length(pos.xz - float2(0.55, 0.0)) < 0.56) pos.x = -0.70 + rand01(rng) * 0.55;
-                if (length(pos.xz - float2(1.68, -0.35)) < 0.44) pos.x = -0.70 + rand01(rng) * 0.55;
-                vel = float3(0.15, 0.0, 0.0);
+                // Crystal-clear deeper lagoon covering the submerged diamond-cut glass prisms
+                pos = sampleBox(float3(-0.56, 0.16, -1.44), float3(2.54, 0.60, 1.44), rng);
+                if (length(pos.xz - float2(0.55, 0.0)) < 0.56) pos.x = -0.56 + rand01(rng) * 0.50;
+                if (length(pos.xz - float2(1.68, -0.35)) < 0.44) pos.x = -0.56 + rand01(rng) * 0.50;
+                vel = float3(0.12, 0.0, 0.0);
             }
             matId = MAT_WATER;
-        } else if (frac < 0.84) {
-            // Submerged dispersive optical glass prisms resting on bright caustic-catching tank floor
-            if (frac < 0.75) {
+        } else if (frac < 0.85) {
+            // Submerged dispersive optical glass prisms resting on sunlit travertine floor
+            if (frac < 0.76) {
                 pos = sampleTriPrism(float3(0.55, 0.58, 0.0), 0.50, 0.82, rng);
             } else {
                 pos = sampleTriPrism(float3(1.68, 0.50, -0.35), 0.40, 0.66, rng);
             }
             matId = MAT_GLASS;
-        } else if (frac < 0.93) {
-            // Floating glacial ice blocks riding above shallow water
-            if (frac < 0.885) {
-                pos = sampleBox(float3(-0.35, 0.62, 0.42), float3(0.28, 1.02, 1.05), rng);
+        } else if (frac < 0.94) {
+            // Floating glacial ice blocks riding cleanly in the clear surf
+            if (frac < 0.895) {
+                pos = sampleBox(float3(-0.32, 0.64, 0.48), float3(0.30, 1.04, 1.08), rng);
             } else {
-                pos = sampleBox(float3(0.95, 0.62, 0.48), float3(1.52, 0.98, 1.05), rng);
+                pos = sampleBox(float3(0.98, 0.64, 0.52), float3(1.54, 1.00, 1.08), rng);
             }
             matId = MAT_ICE;
         } else {
             // Photoelastic gel buoy bobbing in the surf
-            pos = sampleSphere(float3(-0.12, 0.92, -0.62), 0.28, rng);
+            pos = sampleSphere(float3(-0.08, 0.94, -0.62), 0.28, rng);
             matId = MAT_GEL;
         }
     }

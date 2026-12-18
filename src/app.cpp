@@ -83,6 +83,7 @@ bool App::init(const AppConfig& cfg, WindowHandle hwnd) {
     m_brickOpt     = m_gpu->createBuffer({C * 16, 16, BufferUsage::Device, false, "brick_opt"});
     m_fineDens     = m_gpu->createBuffer({F * 4,  4,  BufferUsage::Device, false, "fine_dens"});
     m_fineShard    = m_gpu->createBuffer({F * 4,  4,  BufferUsage::Device, false, "fine_shard"});
+    m_fineSdfTmp   = m_gpu->createBuffer({F * 4,  4,  BufferUsage::Device, false, "fine_sdf_tmp"});
     m_texSdf3D     = m_gpu->createTexture({FINE_X, FINE_Y, FINE_Z, 1, TextureFormat::R16F, "sdf_3d_512_r16f"});
 
     // Caustic spatial hash grid + 3D volumetric scattering grid + 131K secondary ballistic particles
@@ -95,7 +96,7 @@ bool App::init(const AppConfig& cfg, WindowHandle hwnd) {
     m_secVelType = m_gpu->createBuffer({uint64_t(MAX_SEC_PARTICLES) * 16, 16, BufferUsage::Device, false, "sec_vel_type"});
 
     if (!m_frameUbo || !m_countersBuf || !m_pPosMass || !m_pMech || !m_brickMassMom ||
-        !m_brickOpt || !m_fineDens || !m_fineShard || !m_texSdf3D || !m_photonHist ||
+        !m_brickOpt || !m_fineDens || !m_fineShard || !m_fineSdfTmp || !m_texSdf3D || !m_photonHist ||
         !m_volCurr || !m_texVol3D || !m_secPosLife || !m_secVelType) {
         std::fprintf(stderr, "Failed to allocate GPU buffers\n");
         return false;
@@ -183,6 +184,7 @@ void App::shutdown() {
     m_gpu->destroyBuffer(m_photonCurr);
     m_gpu->destroyBuffer(m_photonKeys);
     m_gpu->destroyTexture(m_texSdf3D);
+    m_gpu->destroyBuffer(m_fineSdfTmp);
     m_gpu->destroyBuffer(m_fineShard);
     m_gpu->destroyBuffer(m_fineDens);
     m_gpu->destroyBuffer(m_brickOpt);
@@ -387,7 +389,7 @@ void App::update(float dtSec, const InputState& in) {
         }
     }
 
-    m_simDtFrame = m_paused ? 0.0f : (m_bulletTime ? 0.000432f : 0.00288f);
+    m_simDtFrame = m_paused ? 0.0f : (m_bulletTime ? 0.00045f : 0.0030f);
     m_simTime += m_simDtFrame;
     updateFrameUniforms(dt);
 }
@@ -803,7 +805,7 @@ void App::recordFieldReconstruct() {
     }
     m_gpu->cmdBarrier();
 
-    // Stage 3: Crack-preserving bilateral SDF filter -> writes directly to 512x320x512 3D R16F texture!
+    // Stage 3: Crack-preserving 27-tap bilateral SDF filter -> writes scratch m_fineSdfTmp
     m_gpu->cmdBindPipeline(m_pipeFieldRecon);
     pc.u0 = 1;
     m_gpu->cmdPushConstants(&pc, sizeof(pc));
@@ -818,6 +820,23 @@ void App::recordFieldReconstruct() {
         b.srvBuf[7] = m_fineShard;
         b.uavBuf[0] = m_prevRenderBricks;
         b.uavBuf[2] = m_countersBuf;
+        b.uavBuf[3] = m_fineSdfTmp;
+        m_gpu->cmdBind(b);
+        m_gpu->cmdDispatchIndirect(m_countersBuf, 16);
+    }
+    m_gpu->cmdBarrier();
+
+    // Stage 4: Material-adaptive 12x12x12 dual-iteration liquid-mirror polish -> writes final 512x320x512 3D R16F texture!
+    pc.u0 = 4;
+    m_gpu->cmdPushConstants(&pc, sizeof(pc));
+    {
+        ComputeBindings b{};
+        b.cbv[0] = m_frameUbo;
+        b.srvBuf[0] = m_brickCoords;
+        b.srvBuf[1] = m_brickLUT;
+        b.srvBuf[7] = m_fineShard;
+        b.uavBuf[1] = m_brickOpt;
+        b.uavBuf[3] = m_fineSdfTmp;
         b.uavTex3D[0] = {m_texSdf3D, 0};
         m_gpu->cmdBind(b);
         m_gpu->cmdDispatchIndirect(m_countersBuf, 16);
@@ -1025,6 +1044,7 @@ void App::recordPathTraceAndDenoise() {
     };
     runAtrous(1, 1, m_texHistDiff[cur], m_texHistSpec[cur], m_texAtrousDiff, m_texAtrousSpec);
     runAtrous(3, 0, m_texAtrousDiff,    m_texAtrousSpec,    m_texHistDiff[cur], m_texHistSpec[cur]);
+    runAtrous(6, 0, m_texHistDiff[cur], m_texHistSpec[cur], m_texAtrousDiff, m_texAtrousSpec);
     m_gpu->cmdTimestampEnd(PASS_DENOISE);
 
     // 4. HDR Spectral Bloom + Volumetric Composite + ACES + Magic-Lens + 4K HUD
@@ -1038,8 +1058,8 @@ void App::recordPathTraceAndDenoise() {
     {
         ComputeBindings b{};
         b.cbv[0] = m_frameUbo;
-        b.srvTex2D[0] = {m_texHistDiff[cur], 0};
-        b.srvTex2D[1] = {m_texHistSpec[cur], 0};
+        b.srvTex2D[0] = {m_texAtrousDiff, 0};
+        b.srvTex2D[1] = {m_texAtrousSpec, 0};
         b.uavTex2D[0] = {m_texBloom, 0};
         m_gpu->cmdBind(b);
         m_gpu->cmdDispatch(divUp(bw, 8), divUp(bh, 8), 1);
@@ -1078,8 +1098,8 @@ void App::recordPathTraceAndDenoise() {
     {
         ComputeBindings b{};
         b.cbv[0] = m_frameUbo;
-        b.srvTex2D[0] = {m_texHistDiff[cur], 0};
-        b.srvTex2D[1] = {m_texHistSpec[cur], 0};
+        b.srvTex2D[0] = {m_texAtrousDiff, 0};
+        b.srvTex2D[1] = {m_texAtrousSpec, 0};
         b.srvTex2D[2] = {m_texBloom, 0};
         b.srvTex2D[3] = {m_texVolScatter, 0};
         b.uavTex2D[0] = {m_presentTex, 0};
@@ -1144,8 +1164,8 @@ void App::renderFrame() {
 
     m_gpu->cmdTimestampBegin(PASS_MPM);
     if (!m_paused) {
-        constexpr int kSubsteps = 4;
-        float dtSub = m_bulletTime ? 0.000108f : 0.00072f;
+        constexpr int kSubsteps = 5;
+        float dtSub = m_bulletTime ? 0.00009f : 0.00060f;
         for (int s = 0; s < kSubsteps; ++s) {
             recordMpmSubstep(dtSub, s == (kSubsteps - 1));
         }
@@ -1317,13 +1337,13 @@ int App::runCapture() {
     captureView("scene2_molten_ice", VIEW_FINAL, POL_OFF, true, 16);
     captureView("scene2_gi_sss",     VIEW_GI_SSS, POL_OFF, false, 16);
 
-    // Scene 3: Wave Tank & Submerged Crystal Caustics (oscillating paddle + underwater god-rays + gold reflector!)
+    // Scene 3: Wave Tank & Submerged Crystal Caustics (curling plunging wave crest + crystal-clear underwater caustics!)
     resetScene(SCENE_WAVE_TANK);
     m_paused = false;
     m_debugView = VIEW_FINAL;
     m_polarizerMode = POL_OFF;
     m_showHud = true;
-    for (uint32_t f = 0; f < 120; ++f) { update(1.0f / 60.0f, empty); renderFrame(); }
+    for (uint32_t f = 0; f < 128; ++f) { update(1.0f / 60.0f, empty); renderFrame(); }
     captureView("scene3_wave_tank", VIEW_FINAL, POL_OFF, true, 16);
     captureView("scene3_caustics",  VIEW_CAUSTICS, POL_OFF, false, 16);
 

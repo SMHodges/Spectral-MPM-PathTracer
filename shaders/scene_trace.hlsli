@@ -318,7 +318,7 @@ InteriorIntegral marchMPMInterior(float3 ro, float3 rd, float maxDist,
     float lenAcc = 0.0;
 
     [loop]
-    for (int i = 0; i < 48 && t < maxDist; ++i) {
+    for (int i = 0; i < 60 && t < maxDist; ++i) {
         float3 wp = ro + rd * t;
         float d = sampleSDF(wp, sdfTex);
 
@@ -351,7 +351,9 @@ InteriorIntegral marchMPMInterior(float3 ro, float3 rd, float maxDist,
             return res;
         }
 
-        step = clamp(max(abs(d) * 1.45, FINE_DX * 1.45), FINE_DX * 1.45, GRID_DX * 3.6);
+        // Fast deep-interior stride (prevents thick wave crests from hitting step cap!)
+        float deepBoost = (d < -2.2 * FINE_DX) ? (GRID_DX * 3.8) : (FINE_DX * 1.45);
+        step = clamp(max(abs(d) * 1.55, deepBoost), FINE_DX * 1.45, GRID_DX * 4.5);
         t += step;
     }
 
@@ -523,11 +525,11 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
             }
         }
 
-        // Sleek brushed satin-aluminum wave-maker actuator paddle on left end of tank
+        // Low-profile submerged brushed-stainless wave-maker actuator bar on left floor of tank
         float padX, padVx;
         getWavePaddle(gSimTime, padX, padVx);
-        float3 pMin = float3(padX - 0.045, 0.16, -1.52);
-        float3 pMax = float3(padX + 0.008, 1.28,  1.52);
+        float3 pMin = float3(padX - 0.040, 0.16, -1.50);
+        float3 pMax = float3(padX + 0.006, 0.64,  1.50);
         float pt0, pt1;
         if (intersectAABB(ro, invRd, pMin, pMax, pt0, pt1)) {
             float tp = (pt0 > 0.002) ? pt0 : pt1;
@@ -537,9 +539,9 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
                 hit.kind = HIT_FRAME;
                 hit.pos = pp;
                 float3 n = float3(1, 0, 0);
-                if (abs(pp.y - 1.28) < 0.012) n = float3(0, 1, 0);
-                else if (abs(abs(pp.z) - 1.52) < 0.012) n = float3(0, 0, sign(pp.z));
-                else n = float3((pp.x < padX - 0.018) ? -1.0 : 1.0, 0, 0);
+                if (abs(pp.y - 0.64) < 0.012) n = float3(0, 1, 0);
+                else if (abs(abs(pp.z) - 1.50) < 0.012) n = float3(0, 0, sign(pp.z));
+                else n = float3((pp.x < padX - 0.017) ? -1.0 : 1.0, 0, 0);
                 hit.normal = (dot(n, rd) < 0.0) ? n : -n;
             }
         }
@@ -579,7 +581,7 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
         }
     }
 
-    // 7. Full seamless studio rear & side backdrop walls
+    // 7. Full seamless studio rear & side backdrop walls (plus enclosed rear lab wall behind camera in Scene 1 for clean mirror reflections!)
     if (rd.z < -1e-5) {
         float tz = (-3.75 - ro.z) / rd.z;
         if (tz > 0.001 && tz < hit.t) {
@@ -589,6 +591,19 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
                 hit.kind = HIT_WALL;
                 hit.pos = wp;
                 hit.normal = float3(0, 0, 1);
+            }
+        }
+    }
+    if (gSceneId == 0 && rd.z > 1e-5) {
+        // Enclosed darkroom back wall behind camera so mirror reflection shows sleek studio interior (no horizon gap!)
+        float tz = (6.50 - ro.z) / rd.z;
+        if (tz > 0.001 && tz < hit.t) {
+            float3 wp = ro + rd * tz;
+            if (wp.y >= 0.14 && wp.y < 6.5 && abs(wp.x) < 14.0) {
+                hit.t = tz;
+                hit.kind = HIT_WALL;
+                hit.pos = wp;
+                hit.normal = float3(0, 0, -1);
             }
         }
     }

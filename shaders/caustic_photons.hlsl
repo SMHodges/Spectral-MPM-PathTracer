@@ -70,9 +70,7 @@ void depositVolSegment(float3 p0, float3 p1, float3 xyzFlux, float weight, uint 
     }
 }
 
-void depositPhoton(float3 wp, float3 n, float3 xyzFlux) {
-    int3 cell = int3(floor(wp / PHOTON_CELL_SIZE));
-    uint n6 = quantizeNormal6(n);
+void depositPhotonCell(int3 cell, uint n6, float3 xyzFlux, int countAdd) {
     uint key = photonCellKey(cell, n6);
     uint slot = photonHashSlot(key);
 
@@ -92,11 +90,35 @@ void depositPhoton(float3 wp, float3 n, float3 xyzFlux) {
         int ix = int(round(clamp(xyzFlux.x * FP_PHOTON, 0.0, 4000000.0)));
         int iy = int(round(clamp(xyzFlux.y * FP_PHOTON, 0.0, 4000000.0)));
         int iz = int(round(clamp(xyzFlux.z * FP_PHOTON, 0.0, 4000000.0)));
-        InterlockedAdd(gPhotonCurr[slot].x, ix);
-        InterlockedAdd(gPhotonCurr[slot].y, iy);
-        InterlockedAdd(gPhotonCurr[slot].z, iz);
-        InterlockedAdd(gPhotonCurr[slot].w, 1);
-        gCounters.InterlockedAdd(CNT_PHOTON_HITS, 1u);
+        if (ix > 0) InterlockedAdd(gPhotonCurr[slot].x, ix);
+        if (iy > 0) InterlockedAdd(gPhotonCurr[slot].y, iy);
+        if (iz > 0) InterlockedAdd(gPhotonCurr[slot].z, iz);
+        if (countAdd > 0) {
+            InterlockedAdd(gPhotonCurr[slot].w, countAdd);
+            gCounters.InterlockedAdd(CNT_PHOTON_HITS, 1u);
+        }
+    }
+}
+
+// Smooth 2x2 bilinear tangent photon splat -> eliminates cell-grid aliasing & sparse chroma speckle!
+void depositPhoton(float3 wp, float3 n, float3 xyzFlux) {
+    uint n6 = quantizeNormal6(n);
+    float3 gp = wp / PHOTON_CELL_SIZE - 0.5;
+    int3 base = int3(floor(gp));
+    float3 f = saturate(gp - float3(base));
+
+    if (n6 == 2u || n6 == 3u) {
+        float w00 = (1.0 - f.x) * (1.0 - f.z);
+        float w10 = f.x * (1.0 - f.z);
+        float w01 = (1.0 - f.x) * f.z;
+        float w11 = f.x * f.z;
+        int cy = int(floor(wp.y / PHOTON_CELL_SIZE));
+        depositPhotonCell(int3(base.x,     cy, base.z),     n6, xyzFlux * w00, 1);
+        depositPhotonCell(int3(base.x + 1, cy, base.z),     n6, xyzFlux * w10, 0);
+        depositPhotonCell(int3(base.x,     cy, base.z + 1), n6, xyzFlux * w01, 0);
+        depositPhotonCell(int3(base.x + 1, cy, base.z + 1), n6, xyzFlux * w11, 0);
+    } else {
+        depositPhotonCell(int3(floor(wp / PHOTON_CELL_SIZE)), n6, xyzFlux, 1);
     }
 }
 
@@ -158,17 +180,17 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     float lightPick = rand01(rng);
 
     if (gSceneId == 0 && lightPick < 0.54) {
-        // Tight collimated white-light optical laser shaft aimed cleanly into the flint glass prism!
+        // Tight collimated white-light optical laser shaft aimed into the lower-mid intact flint glass prism!
         float3 axis = normalize(gSpotDir.xyz);
         float3 t1 = normalize(cross(abs(axis.y) < 0.9 ? float3(0,1,0) : float3(1,0,0), axis));
         float3 t2 = cross(axis, t1);
-        float aR = sqrt(rand01(rng)) * 0.085;
+        float aR = sqrt(rand01(rng)) * 0.082;
         float aPhi = rand01(rng) * TWO_PI;
         float3 src = gSpotPos.xyz + (t1 * cos(aPhi) + t2 * sin(aPhi)) * aR + axis * 0.02;
-        float3 target = float3(0.45 + (rand01(rng) - 0.5) * 0.55, 0.92 + (rand01(rng) - 0.5) * 0.72, (rand01(rng) - 0.5) * 0.36);
+        float3 target = float3(0.45 + (rand01(rng) - 0.5) * 0.48, 0.84 + (rand01(rng) - 0.5) * 0.62, (rand01(rng) - 0.5) * 0.34);
         rd = normalize(target - src);
         ro = src;
-        power = 4.2;
+        power = 2.25; // calibrated for 1M photons/frame (2x smoother caustics!)
         isSpotBeam = true;
     } else if (gSceneId == 1 && emissiveCount > 0u && lightPick < 0.38) {
         uint eIdx = pcgHash(rng++) % emissiveCount;
@@ -183,7 +205,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         cie = wavelengthToXYZ(630.0) * blackbodyRadiance(630.0, temp) * 0.45
             + wavelengthToXYZ(555.0) * blackbodyRadiance(555.0, temp) * 0.35
             + wavelengthToXYZ(470.0) * blackbodyRadiance(470.0, temp) * 0.20;
-        power = 0.065;
+        power = 0.036;
         isMoltenBeam = true;
         if (dot(cie, cie) < 1e-4) return;
     } else {
@@ -193,10 +215,10 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         float span = (gSceneId == 2) ? 2.65 : 2.25;
         float u = (rand01(rng) * 2.0 - 1.0) * span;
         float v = (rand01(rng) * 2.0 - 1.0) * span;
-        float3 jitter = (t1 * (rand01(rng) - 0.5) + t2 * (rand01(rng) - 0.5)) * 0.014;
+        float3 jitter = (t1 * (rand01(rng) - 0.5) + t2 * (rand01(rng) - 0.5)) * 0.012;
         rd = normalize(-sunDir + jitter);
         ro = float3(0.0, 0.9, 0.0) + t1 * u + t2 * v - rd * 4.2;
-        power = gSunDir.w * 0.28;
+        power = gSunDir.w * 0.15;
     }
 
     float3 flux = cie * power;
@@ -253,8 +275,8 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                 float cosI = clamp(-dot(rd, n), 0.0, 1.0);
                 float F = fresnelDielectricScalar(cosI, eta);
 
-                float rough = (hit.matId == MAT_ICE) ? (0.04 + 0.14 * hit.damage) : (0.008 + 0.10 * hit.damage);
-                if (rough > 0.015) {
+                float rough = (hit.matId == MAT_ICE) ? (0.02 + 0.08 * hit.damage) : (0.04 * hit.damage);
+                if (rough > 0.02) {
                     float3 jitter = float3(rand01(rng)-0.5, rand01(rng)-0.5, rand01(rng)-0.5) * rough;
                     n = normalize(n + jitter);
                 }

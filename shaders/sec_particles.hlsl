@@ -92,12 +92,12 @@ void main(uint3 dtid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint tid : S
                 }
             }
         }
-        // 2. Breaking water wave crest spray droplets!
-        else if (matId == MAT_WATER && spd > 1.65 && wp.y > 0.68) {
-            if (rand01(rng) < 0.014) {
+        // 2. Delicate sunlit spray droplets hugging fast breaking ocean wave crests!
+        else if (matId == MAT_WATER && spd > 2.35 && wp.y > 0.88) {
+            if (rand01(rng) < 0.0055) {
                 float3 j = float3(rand01(rng)-0.5, rand01(rng), rand01(rng)-0.5);
-                float3 sv = vel * 0.95 + float3(j.x * 1.1, 0.8 + j.y * 1.5, j.z * 1.1);
-                spawnOne(wp + float3(0, 0.03, 0), sv, 0.30 + 0.45 * rand01(rng), SEC_SPRAY, pcgHash(rng++));
+                float3 sv = vel * 0.82 + float3(j.x * 0.75, 0.35 + j.y * 0.75, j.z * 0.75);
+                spawnOne(wp + float3(0, 0.025, 0), sv, 0.22 + 0.32 * rand01(rng), SEC_SPRAY, pcgHash(rng++));
             }
         }
         // 3. Subtle diamond micro-shard sparkles off fracturing glass/ice!
