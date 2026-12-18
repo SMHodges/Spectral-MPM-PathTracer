@@ -68,7 +68,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         return;
     }
 
-    static const int STEPS = 18;
+    static const int STEPS = 48;
     float stepLen = (tEnd - tStart) / float(STEPS);
     float jitter = ign(dtid.xy, gFrameIndex);
 
