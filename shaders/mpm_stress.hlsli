@@ -55,36 +55,38 @@ void evalConstitutive(uint matId, float flaw, float temp, float dt, float Jp,
         float minSig     = min(sigP.x, min(sigP.y, sigP.z));
         sigmaDiff = maxTensile - minSig;
 
-        float critStress = 11.8 * flaw;
+        float critStress = 15.5 * flaw;
         if (maxTensile > critStress) {
             float excess = (maxTensile - critStress) / critStress;
-            damage = saturate(damage + dt * 290.0 * excess + 0.30 * saturate(excess));
+            damage = saturate(damage + dt * 240.0 * excess + 0.26 * saturate(excess));
         }
-        if (sigmaDiff > 27.0 * flaw) {
-            damage = saturate(damage + 0.42);
+        if (sigmaDiff > 34.0 * flaw) {
+            damage = saturate(damage + 0.32);
         }
 
+        // Energy-conserving Fixed Corotated elasticity:
+        // Keeps 38% shear & 100% compressive stiffness so broken shards stay solid rigid crystal chunks (never slump or explode!)
         float gDeg = (1.0 - damage) * (1.0 - damage);
-        float muEff = mu * lerp(0.05, 1.0, gDeg);
-        float volTerm = (J >= 1.0) ? (lam * (J - 1.0) * gDeg) : (lam * (J - 1.0));
+        float muEff = mu * lerp(0.38, 1.0, gDeg);
+        float volTerm = (J >= 1.0) ? (lam * (J - 1.0) * lerp(0.08, 1.0, gDeg)) : (lam * (J - 1.0));
         P = 2.0 * muEff * (Fs - R) + volTerm * cofactor3(Fs);
         PFt = mul(P, transpose(Fs));
     } else if (matId == MAT_ICE) {
         float mu, lam;
-        computeLame(150.0, 0.28, mu, lam);
+        computeLame(155.0, 0.28, mu, lam);
 
         float3 sigP = (2.0 * mu * (Sc - 1.0) + lam * (J - 1.0) * (J / Sc)) * (Sc / J);
         float maxTensile = max(sigP.x, max(sigP.y, sigP.z));
         float minSig     = min(sigP.x, min(sigP.y, sigP.z));
         sigmaDiff = maxTensile - minSig;
 
-        float critIce = 8.5 * flaw;
+        float critIce = 11.5 * flaw;
         if (maxTensile > critIce) {
-            damage = saturate(damage + 0.35 * saturate((maxTensile - critIce) / critIce));
+            damage = saturate(damage + 0.28 * saturate((maxTensile - critIce) / critIce));
         }
         float gDeg = (1.0 - damage) * (1.0 - damage);
-        float muEff = mu * lerp(0.12, 1.0, gDeg);
-        float volTerm = (J >= 1.0) ? (lam * (J - 1.0) * gDeg) : (lam * (J - 1.0));
+        float muEff = mu * lerp(0.36, 1.0, gDeg);
+        float volTerm = (J >= 1.0) ? (lam * (J - 1.0) * lerp(0.10, 1.0, gDeg)) : (lam * (J - 1.0));
         P = 2.0 * muEff * (Fs - R) + volTerm * cofactor3(Fs);
         PFt = mul(P, transpose(Fs));
     } else if (matId == MAT_SNOW) {

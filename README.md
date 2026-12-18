@@ -78,21 +78,21 @@ Measured via `--benchmark 60` at native 4K (`3840x2160`, 5 MLS-MPM substeps/fram
 
 | Workload | DX12 | Vulkan 1.3 |
 |---|---:|---:|
-| Scene 1 — Optical Shatter & Stress Lab (4K, 1M particles) | 17.40 ms (57.5 FPS) | 13.54 ms (73.8 FPS) |
-| Scene 2 — Molten Glass & Ice Foundry (4K, 1M particles) | 13.54 ms (73.8 FPS) | 13.12 ms (76.2 FPS) |
-| Scene 3 — Wave Tank & Submerged Crystals (4K, 1M particles) | 14.54 ms (68.8 FPS) | 12.33 ms (81.1 FPS) |
-| Scene 1 — High-Density Stress Test (4K, 4.19M particles) | 25.80 ms (38.8 FPS) | 24.14 ms (41.4 FPS) |
-| Scene 1 — Scaled 1080p Reference (1920x1080, 1M particles) | 7.81 ms (128.1 FPS) | 6.77 ms (147.7 FPS) |
+| Scene 1 — Optical Shatter & Stress Lab (4K, 1M particles) | 14.20 ms (70.4 FPS) | 11.52 ms (86.8 FPS) |
+| Scene 2 — Molten Glass & Ice Foundry (4K, 1M particles) | 12.86 ms (77.8 FPS) | 12.42 ms (80.5 FPS) |
+| Scene 3 — Wave Tank & Submerged Crystals (4K, 1M particles) | 11.45 ms (87.4 FPS) | 10.93 ms (91.5 FPS) |
+| Scene 1 — High-Density Stress Test (4K, 4.19M particles) | 25.52 ms (39.2 FPS) | 23.54 ms (42.5 FPS) |
+| Scene 1 — Scaled 1080p Reference (1920x1080, 1M particles) | 7.67 ms (130.4 FPS) | 6.73 ms (148.5 FPS) |
 
-Per-pass native 4K GPU breakdown on Scene 3 (`1,048,576` particles, `7,045` active `4x4x4` bricks on both backends, `524K` caustic deposits/frame):
+Per-pass native 4K GPU breakdown on Scene 3 (`1,048,576` particles, `7,046` active `4x4x4` bricks on both backends, `525K` caustic deposits/frame):
 
 | Pass | DX12 | Vulkan 1.3 |
 |---|---:|---:|
-| MPM Physics (5 substeps, 1M particles) | 2.95 ms | 3.52 ms |
-| 512x320x512 Liquid-Mirror / Crystal SDF Recon | 0.68 ms | 0.65 ms |
-| 1M Caustic Photons + 3D Volume + SecP | 0.68 ms | 0.64 ms |
-| 4K Deterministic-Fresnel Spectral Path Tracer | 8.05 ms | 5.55 ms |
-| Half-Res VolMarch + Secondary Particle Streaks | 0.10 ms | 0.10 ms |
-| 4K SVGF Temporal + 3x A-Trous Denoiser | 1.91 ms | 1.76 ms |
-| 4K Spectral Bloom + Tonemap + HUD | 0.16 ms | 0.18 ms |
-| **Total 4K Frame Time** | **14.54 ms (68.8 FPS)** | **12.33 ms (81.1 FPS)** |
+| MPM Physics (5 substeps, 1M particles) | 3.00 ms | 3.77 ms |
+| 512x320x512 Liquid-Mirror / Crystal SDF Recon | 0.68 ms | 0.69 ms |
+| 1M Caustic Photons + 3D Volume + SecP | 0.68 ms | 0.70 ms |
+| 4K Deterministic-Fresnel Spectral Path Tracer | 4.83 ms | 3.51 ms |
+| Half-Res VolMarch + Secondary Particle Streaks | 0.20 ms | 0.22 ms |
+| 4K SVGF Temporal + 3x A-Trous Denoiser | 1.91 ms | 1.85 ms |
+| 4K Spectral Bloom + Tonemap + HUD | 0.17 ms | 0.22 ms |
+| **Total 4K Frame Time** | **11.45 ms (87.4 FPS)** | **10.93 ms (91.5 FPS)** |

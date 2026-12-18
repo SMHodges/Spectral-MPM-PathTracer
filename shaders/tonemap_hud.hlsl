@@ -226,9 +226,16 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     float3 spec = gSpecTex[px].rgb;
     float3 hdr  = diff + spec;
 
-    // Composite half-res 3D volumetric photon beams + billowing steam BEFORE bloom & ACES!
+    // Composite half-res 3D volumetric photon beams + steam via 4-tap rotated bilinear tent filter!
+    // Completely eliminates IGN crosshatch dithering on laser shafts at zero temporal lag (~0.01ms).
     if (gDebugView < VIEW_CAUSTICS) {
-        float4 vol = gVolScatterTex.SampleLevel(gLinearClamp, uv, 0);
+        float2 volTexel = 2.0 / float2(gWidth, gHeight);
+        float4 vol = 0.25 * (
+            gVolScatterTex.SampleLevel(gLinearClamp, uv + float2(-0.75, -0.25) * volTexel, 0) +
+            gVolScatterTex.SampleLevel(gLinearClamp, uv + float2( 0.75,  0.25) * volTexel, 0) +
+            gVolScatterTex.SampleLevel(gLinearClamp, uv + float2( 0.25, -0.75) * volTexel, 0) +
+            gVolScatterTex.SampleLevel(gLinearClamp, uv + float2(-0.25,  0.75) * volTexel, 0)
+        );
         float volMask = 1.0;
         if (gPolarizerMode == POL_LENS && gDebugView == VIEW_FINAL) {
             float2 dVec = (uv - gLensPos) * float2(gCamRight.w, 1.0);

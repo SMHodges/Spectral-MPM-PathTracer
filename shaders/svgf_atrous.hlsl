@@ -41,7 +41,8 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     float  l0 = lum(cDiff.rgb);
     float  lSpec0 = lum(cSpec.rgb);
     float  var0 = cSpec.w;
-    float  sigmaL = max(sqrt(max(var0, 1e-4)) * 2.8, 0.14);
+    float  darkBoost = (l0 < 0.15) ? 0.26 : 0.14;
+    float  sigmaL = max(sqrt(max(var0, 1e-4)) * 3.0, darkBoost);
 
     static const float kW[3] = { 1.0, 0.6667, 0.25 };
 

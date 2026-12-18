@@ -176,29 +176,30 @@ void getSceneContainerBounds(uint sceneId, out float3 bMin, out float3 bMax) {
     }
 }
 
-// Scene 1 moving heavy impactor sphere (cleaves upper crown of prism while leaving intact lower prism splitting the beam!)
+// Scene 1 moving heavy impactor sphere (cleaves upper glass prism crown cleanly, stops before touching gel arch!)
 float4 getSceneImpactor(uint sceneId, float simTime, out float3 vel) {
     vel = float3(0, 0, 0);
     if (sceneId != 0) return float4(0, -100, 0, 0);
     float t0 = 0.06;
-    float r = 0.22;
+    float r = 0.21;
     if (simTime < t0) {
         return float4(2.05, 1.34, 0.0, r);
     }
     float t = simTime - t0;
-    float dur = 0.26;
+    float dur = 0.24;
     if (t < dur) {
-        float x = 2.05 - 7.6 * t;
-        vel = float3(-7.6, 0.0, 0.0);
+        float x = 2.05 - 7.2 * t; // reaches x = +0.32 (cleaving cleanly through upper prism at x = 0.45!)
+        vel = float3(-7.2, 0.0, 0.0);
         return float4(x, 1.34, 0.0, r);
     }
     float t2 = t - dur;
-    float vx = -7.6 * exp(-t2 * 4.5);
-    float x = (2.05 - 7.6 * dur) + (7.6 / 4.5) * (exp(-t2 * 4.5) - 1.0);
-    float y = max(0.14 + r, 1.34 - 0.5 * 8.0 * t2 * t2);
-    float vy = (y > 0.14 + r) ? (-8.0 * t2) : 0.0;
+    // Heavy deceleration after shattering upper prism -> rolls gently to rest without hitting gel at x = -1.07!
+    float vx = -2.2 * exp(-t2 * 7.5);
+    float x = (2.05 - 7.2 * dur) + (2.2 / 7.5) * (exp(-t2 * 7.5) - 1.0);
+    float y = max(0.14 + r, 1.34 - 0.5 * 9.81 * t2 * t2);
+    float vy = (y > 0.14 + r) ? (-9.81 * t2) : 0.0;
     vel = float3(vx, vy, 0.0);
-    return float4(max(x, -2.6), y, 0.0, r);
+    return float4(max(x, 0.02), y, 0.0, r);
 }
 
 // 64-byte Push Constants (b0 -> root constants in DX12, push_constant in SPIR-V)
