@@ -26,7 +26,7 @@ static const uint MAX_EMISSIVE_BRICKS = 8192;
 
 static const uint PHOTON_HASH_SIZE = 524288;
 static const uint PHOTON_HASH_MASK = 524287;
-static const uint PHOTON_COUNT = 524288;
+static const uint PHOTON_COUNT = 1048576;
 
 static const uint FINE_X = 512;
 static const uint FINE_Y = 320;
@@ -144,16 +144,16 @@ static const uint CNT_PREV_RENDER_BRICKS = 104;
 static const uint CNT_DISP_PREV_RENDER   = 108; // 3 uints (108..119)
 static const uint CNT_SEC_CURSOR         = 120;
 
-// Scene 3 oscillating wave-tank paddle position and velocity (drives continuous surf waves)
+// Scene 3 submerged low-profile wave-maker paddle position and velocity
 void getWavePaddle(float simTime, out float px, out float vx) {
-    float t0 = 0.02;
+    float t0 = 0.25;
     if (simTime <= t0) {
         px = -2.56;
         vx = 0.0;
         return;
     }
-    float w = 2.8;
-    float amp = 0.28;
+    float w = 2.6;
+    float amp = 0.22;
     float dt = simTime - t0;
     px = -2.56 + amp * (1.0 - cos(dt * w));
     vx = amp * w * sin(dt * w);
@@ -176,26 +176,26 @@ void getSceneContainerBounds(uint sceneId, out float3 bMin, out float3 bMax) {
     }
 }
 
-// Scene 1 moving heavy impactor sphere (strikes the glass prism cleanly!)
+// Scene 1 moving heavy impactor sphere (cleaves upper crown of prism while leaving intact lower prism splitting the beam!)
 float4 getSceneImpactor(uint sceneId, float simTime, out float3 vel) {
     vel = float3(0, 0, 0);
     if (sceneId != 0) return float4(0, -100, 0, 0);
-    float t0 = 0.05;
-    float r = 0.24;
+    float t0 = 0.06;
+    float r = 0.22;
     if (simTime < t0) {
-        return float4(2.05, 1.08, 0.0, r);
+        return float4(2.05, 1.34, 0.0, r);
     }
     float t = simTime - t0;
-    float dur = 0.28;
+    float dur = 0.26;
     if (t < dur) {
-        float x = 2.05 - 7.1 * t;
-        vel = float3(-7.1, 0.0, 0.0);
-        return float4(x, 1.08, 0.0, r);
+        float x = 2.05 - 7.6 * t;
+        vel = float3(-7.6, 0.0, 0.0);
+        return float4(x, 1.34, 0.0, r);
     }
     float t2 = t - dur;
-    float vx = -7.1 * exp(-t2 * 5.0);
-    float x = (2.05 - 7.1 * dur) + (7.1 / 5.0) * (exp(-t2 * 5.0) - 1.0);
-    float y = max(0.14 + r, 1.08 - 0.5 * 8.0 * t2 * t2);
+    float vx = -7.6 * exp(-t2 * 4.5);
+    float x = (2.05 - 7.6 * dur) + (7.6 / 4.5) * (exp(-t2 * 4.5) - 1.0);
+    float y = max(0.14 + r, 1.34 - 0.5 * 8.0 * t2 * t2);
     float vy = (y > 0.14 + r) ? (-8.0 * t2) : 0.0;
     vel = float3(vx, vy, 0.0);
     return float4(max(x, -2.6), y, 0.0, r);

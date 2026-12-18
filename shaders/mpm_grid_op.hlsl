@@ -100,13 +100,13 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
             }
         }
 
-        // Scene 3 oscillating acrylic wave paddle on left end of aquarium tank
+        // Scene 3 submerged low-profile wave-maker paddle on left end of aquarium tank
         if (gSceneId == 2) {
             float padX, padVx;
             getWavePaddle(gSimTime, padX, padVx);
-            if (worldPos.y < 1.85 && worldPos.x < padX + GRID_DX * 1.8) {
+            if (worldPos.y < 0.92 && worldPos.x < padX + GRID_DX * 1.8) {
                 if (vel.x < padVx) vel.x = padVx;
-                if (worldPos.x < padX) vel.x += (padX - worldPos.x) * 22.0;
+                if (worldPos.x < padX) vel.x += (padX - worldPos.x) * 20.0;
             }
         }
 
@@ -117,7 +117,7 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
 
         if (worldPos.y < bMin.y + margin) {
             if (vel.y < 0.0) vel.y = 0.0;
-            float fric = (gSceneId == 2) ? 0.992 : 0.94;
+            float fric = (gSceneId == 2) ? 0.996 : 0.94;
             vel.x *= fric;
             vel.z *= fric;
         }
@@ -129,7 +129,7 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex) {
 
         float spd = length(vel);
         if (spd > 22.0) vel *= (22.0 / spd);
-        vel *= exp(-0.18 * dt);
+        vel *= exp(((gSceneId == 2) ? -0.06 : -0.15) * dt);
 
         gMassMom[cellIdx] = asint(float4(vel, mass));
         if (fullOptical) {

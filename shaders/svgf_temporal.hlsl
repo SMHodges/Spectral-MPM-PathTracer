@@ -54,7 +54,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             float4 ps = gPrevSpec.SampleLevel(gLinearClamp, prevUV, 0);
             float2 pm = gPrevMom.SampleLevel(gLinearClamp, prevUV, 0);
 
-            histLen = min(pd.w + 1.0, 24.0);
+            histLen = min(pd.w + 1.0, 32.0);
             // Tight neighborhood variance clamping on Spec so moving caustics & glass shards never ghost!
             float3 sMin = curSpec, sMax = curSpec;
             [unroll]
@@ -67,11 +67,11 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                     sMax = max(sMax, s);
                 }
             }
-            float3 clampedSpec = clamp(ps.rgb, sMin * 0.75, sMax * 1.25 + 0.05);
+            float3 clampedSpec = clamp(ps.rgb, sMin * 0.78, sMax * 1.22 + 0.04);
 
-            float alphaDiff = max(1.0 / histLen, 0.09);
-            float alphaSpec = max(1.0 / min(histLen, 8.0), ((gFlags & 4u) != 0u) ? 0.08 : 0.24);
-            float alphaMom  = max(1.0 / histLen, 0.14);
+            float alphaDiff = max(1.0 / histLen, 0.06);
+            float alphaSpec = max(1.0 / min(histLen, 10.0), ((gFlags & 4u) != 0u) ? 0.06 : 0.22);
+            float alphaMom  = max(1.0 / histLen, 0.12);
 
             histDiff = lerp(pd.rgb, curDiff, alphaDiff);
             histSpec = lerp(clampedSpec, curSpec, alphaSpec);

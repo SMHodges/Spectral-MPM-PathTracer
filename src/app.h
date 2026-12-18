@@ -110,6 +110,7 @@ private:
     BufferHandle  m_brickOpt{};
     BufferHandle  m_fineDens{};
     BufferHandle  m_fineShard{};
+    BufferHandle  m_fineSdfTmp{};
     TextureHandle m_texSdf3D{}; // 512x320x512 R16F 3D narrow-band SDF
 
     // Caustic photon hash grid + 3D volumetric scattering grid + 131K secondary particles

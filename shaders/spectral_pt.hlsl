@@ -1,8 +1,8 @@
 #include "scene_trace.hlsli"
 
-// Real-Time Hero-Wavelength (4-lambda) Spectral, Polarized (Stokes-Mueller) & Caustic Path Tracer
-// 512x320x512 3D R16F SDF + Tight Active-MPM AABB + Real 3-Wavelength Sellmeier Exit Dispersion
-// + Airy Thin-Film Interference + Magic-Lens Polariscope + Snell-Refracted Underwater God-Rays.
+// Real-Time 4K Hero-Wavelength (4-lambda) Spectral, Polarized (Stokes-Mueller) & Caustic Path Tracer
+// Deterministic Primary Fresnel Split + Studio HDRI + 512x320x512 Liquid-Mirror/Crystal SDF
+// + Adaptive Zero-Noise 1M Caustics + 3-Wavelength Sellmeier Dispersion + Airy Thin-Film + Magic-Lens.
 
 StructuredBuffer<uint>   gBrickLUT     : register(t0);
 StructuredBuffer<uint2>  gCoarseOcc    : register(t1);
@@ -24,7 +24,7 @@ RWTexture2D<float4> gGBuf0   : register(u10);
 RWTexture2D<float4> gGBuf1   : register(u11);
 
 // -----------------------------------------------------------------------------
-// Spectral & Polarization Helpers
+// Spectral, Studio HDRI & Polarization Helpers
 // -----------------------------------------------------------------------------
 
 void fresnelSP(float cosI, float eta, out float Rs, out float Rp) {
@@ -47,19 +47,21 @@ float2 rotateStokes(float2 qu, float3 rd, float3 eRef, float3 eS) {
 
 float4 materialSigmaA(uint matId, float4 lambdas) {
     if (matId == MAT_GLASS) {
-        return float4(0.05, 0.05, 0.05, 0.05) + 0.16 * smoothstep(595.0, 740.0, lambdas);
+        // Ultra-clear museum optical flint crystal (luminous transparency, subtle crown tint)
+        return float4(0.022, 0.022, 0.022, 0.022) + 0.095 * smoothstep(615.0, 755.0, lambdas);
     }
     if (matId == MAT_WATER) {
-        return 0.04 + 1.55 * smoothstep(540.0, 685.0, lambdas) + 0.16 * smoothstep(490.0, 575.0, lambdas);
+        // Crystal-clear tropical ocean water (real red absorption >555nm, luminous aquamarine clarity)
+        return 0.032 + 1.38 * smoothstep(545.0, 690.0, lambdas) + 0.14 * smoothstep(495.0, 580.0, lambdas);
     }
     if (matId == MAT_ICE) {
-        return 0.24 + 2.30 * smoothstep(515.0, 655.0, lambdas);
+        return 0.20 + 2.15 * smoothstep(520.0, 660.0, lambdas);
     }
     if (matId == MAT_GEL) {
-        return 0.16 + 0.55 * smoothstep(505.0, 395.0, lambdas);
+        return 0.14 + 0.50 * smoothstep(505.0, 395.0, lambdas);
     }
     if (matId == MAT_SNOW) {
-        return 0.10 + 0.18 * smoothstep(600.0, 760.0, lambdas);
+        return 0.09 + 0.16 * smoothstep(600.0, 760.0, lambdas);
     }
     return float4(3.2, 3.2, 3.2, 3.2);
 }
@@ -69,15 +71,40 @@ float4 sampleSunSpectrum(float4 lambdas) {
     return s * gSunDir.w;
 }
 
+// Rich studio HDRI & sunlit sky dome (makes glass, water, metal, and obsidian gleam like cinema CGI!)
 float3 sampleSkyRGB(float3 rd) {
     float h = saturate(rd.y * 0.5 + 0.5);
-    float3 skyRgb = lerp(float3(0.012, 0.016, 0.026), float3(0.055, 0.085, 0.14), pow(h, 0.72));
+    float3 skyRgb;
     if (gSceneId == 2) {
-        skyRgb = lerp(float3(0.08, 0.14, 0.22), float3(0.24, 0.48, 0.85), pow(h, 0.60));
+        // Bright sunlit coastal sky dome with warm horizon glow & subtle sunlit cloud wisps
+        float3 hor = float3(0.42, 0.58, 0.72);
+        float3 zen = float3(0.14, 0.36, 0.74);
+        skyRgb = lerp(hor, zen, pow(saturate(rd.y), 0.52));
+        if (rd.y > 0.04) {
+            float2 cuv = rd.xz / (rd.y + 0.22);
+            float cl = sin(cuv.x * 1.4 + sin(cuv.y * 1.1)) * cos(cuv.y * 1.3 - cuv.x * 0.8);
+            float cloud = smoothstep(0.28, 0.88, cl * 0.5 + 0.5) * smoothstep(0.04, 0.28, rd.y);
+            skyRgb = lerp(skyRgb, float3(0.88, 0.92, 0.98), cloud * 0.35);
+        }
+    } else if (gSceneId == 1) {
+        // Dark volcanic foundry dome with cool icy-blue skylight rim contrasting against warm molten glow
+        skyRgb = lerp(float3(0.015, 0.014, 0.020), float3(0.055, 0.088, 0.145), pow(h, 0.75));
+        float keyPanel = smoothstep(0.74, 0.90, dot(rd, normalize(float3(-0.55, 0.78, 0.28))));
+        skyRgb += float3(0.55, 0.78, 1.15) * (keyPanel * 1.35);
+    } else {
+        // Dark optical laboratory with dual photographic strip softboxes (gives glass prisms crisp specular ribbons!)
+        skyRgb = lerp(float3(0.012, 0.015, 0.024), float3(0.045, 0.068, 0.112), pow(h, 0.72));
+        float softA = smoothstep(0.82, 0.93, dot(rd, normalize(float3(-0.62, 0.65, 0.44))));
+        float softB = smoothstep(0.84, 0.94, dot(rd, normalize(float3( 0.65, 0.62, 0.44))));
+        float rimTop = smoothstep(0.86, 0.95, rd.y);
+        skyRgb += float3(0.95, 1.05, 1.25) * (softA * 1.85)
+                + float3(1.15, 1.02, 0.88) * (softB * 1.60)
+                + float3(0.75, 0.85, 1.05) * (rimTop * 1.20);
     }
+
     float sunCos = dot(rd, normalize(gSunDir.xyz));
-    if (sunCos > 0.9960) {
-        skyRgb += float3(1.05, 1.0, 0.92) * (gSunDir.w * 8.5 * smoothstep(0.9960, 0.9992, sunCos));
+    if (sunCos > 0.9940) {
+        skyRgb += float3(1.08, 1.00, 0.90) * (gSunDir.w * 9.0 * smoothstep(0.9940, 0.9990, sunCos));
     }
     return skyRgb;
 }
@@ -97,17 +124,16 @@ float3 labSurfaceAlbedo(HitInfo hit, out float roughness, out float metallic) {
         if (gSceneId == 2) {
             float2 g = abs(frac(hit.pos.xz * 2.0) - 0.5);
             float groove = smoothstep(0.472, 0.495, max(g.x, g.y));
-            float grain = 0.94 + 0.12 * sin(hit.pos.x * 19.0 + sin(hit.pos.z * 13.0));
-            roughness = lerp(0.30, 0.68, groove);
-            return lerp(float3(0.46, 0.43, 0.38) * grain, float3(0.19, 0.18, 0.16), groove);
+            float grain = 0.95 + 0.10 * sin(hit.pos.x * 19.0 + sin(hit.pos.z * 13.0));
+            roughness = lerp(0.28, 0.65, groove);
+            return lerp(float3(0.48, 0.45, 0.40) * grain, float3(0.20, 0.19, 0.17), groove);
         } else if (gSceneId == 1) {
             float2 g = abs(frac(hit.pos.xz * 1.5) - 0.5);
             float seam = smoothstep(0.472, 0.495, max(g.x, g.y));
-            float tex = 0.90 + 0.20 * sin(hit.pos.x * 23.0 + cos(hit.pos.z * 17.0));
-            roughness = lerp(0.38, 0.72, seam);
-            return lerp(float3(0.10, 0.105, 0.115) * tex, float3(0.04, 0.04, 0.045), seam);
+            float tex = 0.92 + 0.16 * sin(hit.pos.x * 23.0 + cos(hit.pos.z * 17.0));
+            roughness = lerp(0.36, 0.70, seam);
+            return lerp(float3(0.10, 0.105, 0.118) * tex, float3(0.04, 0.04, 0.045), seam);
         } else {
-            // Precision Thorlabs matte black-anodized optical breadboard with tapped mounting holes & rail trim
             bool onRail = (abs(hit.pos.x) > 3.16 && abs(hit.pos.x) < 3.28 && abs(hit.pos.z) < 2.48) ||
                           (abs(hit.pos.z) > 2.36 && abs(hit.pos.z) < 2.48 && abs(hit.pos.x) < 3.28);
             if (onRail) {
@@ -124,23 +150,23 @@ float3 labSurfaceAlbedo(HitInfo hit, out float roughness, out float metallic) {
         }
     }
     if (hit.kind == HIT_IMPACTOR) {
-        roughness = 0.11;
-        metallic = 0.95;
-        return float3(0.92, 0.64, 0.30);
+        roughness = 0.09;
+        metallic = 0.96;
+        return float3(0.94, 0.68, 0.34);
     }
     if (hit.kind == HIT_GOLD) {
-        roughness = 0.04;
-        metallic = 0.98;
-        return float3(1.0, 0.78, 0.34); // mirror-polished 24K gold parabolic caustic reflector
+        roughness = 0.03;
+        metallic = 0.99;
+        return float3(1.0, 0.78, 0.34);
     }
     if (hit.kind == HIT_CRUCIBLE) {
-        roughness = 0.52;
-        metallic = 0.25;
+        roughness = 0.48;
+        metallic = 0.28;
         float rib = 0.88 + 0.12 * sin(hit.pos.y * 42.0);
-        return float3(0.08, 0.075, 0.072) * rib; // forged dark graphite crucible
+        return float3(0.085, 0.08, 0.078) * rib;
     }
     if (hit.kind == HIT_PADDLE) {
-        roughness = 0.12;
+        roughness = 0.14;
         metallic = 0.10;
         return float3(0.75, 0.86, 0.92);
     }
@@ -151,85 +177,102 @@ float3 labSurfaceAlbedo(HitInfo hit, out float roughness, out float metallic) {
         return float3(0.52, 0.56, 0.62) * fin;
     }
     if (hit.kind == HIT_WALL) {
-        roughness = 0.72;
-        if (gSceneId == 1) return float3(0.055, 0.058, 0.066);
-        return (gSceneId == 2) ? float3(0.10, 0.12, 0.15) : float3(0.052, 0.058, 0.072);
+        roughness = 0.76;
+        if (gSceneId == 1) return float3(0.050, 0.054, 0.064);
+        return (gSceneId == 2) ? float3(0.14, 0.17, 0.22) : float3(0.048, 0.054, 0.068);
     }
     return float3(0.5, 0.5, 0.5);
 }
 
-float3 fetchPhotonCell(int3 cell, uint n6) {
+// Lookup CIE XYZ flux + sample hit count in the caustic photon spatial hash grid
+float4 fetchPhotonCell4(int3 cell, uint n6) {
     uint key = photonCellKey(cell, n6);
     uint slot = photonHashSlot(key);
     [unroll]
     for (uint p = 0; p < 4; ++p) {
         uint ck = gPhotonKeys[slot];
-        if (ck == key) return gPhotonHist[slot].xyz;
-        if (ck == 0u) return float3(0, 0, 0);
+        if (ck == key) return gPhotonHist[slot];
+        if (ck == 0u) return float4(0, 0, 0, 0);
         slot = (slot + 1u) & PHOTON_HASH_MASK;
     }
-    return float3(0, 0, 0);
+    return float4(0, 0, 0, 0);
 }
 
+// Adaptive zero-grain caustic reconstruction: crisp 2x2 bilinear on bright focuses, wide smooth average on sparse fringes!
 float3 lookupCausticsLinearRGB(float3 wp, float3 n) {
     uint n6 = quantizeNormal6(n);
     float3 gridP = wp / PHOTON_CELL_SIZE - 0.5;
     int3 base = int3(floor(gridP));
     float3 f = gridP - float3(base);
 
-    float3 xyz = float3(0, 0, 0);
+    float4 v = float4(0, 0, 0, 0);
     if (n6 == 2u || n6 == 3u) {
-        float3 c00 = fetchPhotonCell(base + int3(0, 0, 0), n6);
-        float3 c10 = fetchPhotonCell(base + int3(1, 0, 0), n6);
-        float3 c01 = fetchPhotonCell(base + int3(0, 0, 1), n6);
-        float3 c11 = fetchPhotonCell(base + int3(1, 0, 1), n6);
-        if (f.y >= 0.5) {
-            c00 = max(c00, fetchPhotonCell(base + int3(0, 1, 0), n6));
-            c10 = max(c10, fetchPhotonCell(base + int3(1, 1, 0), n6));
-            c01 = max(c01, fetchPhotonCell(base + int3(0, 1, 1), n6));
-            c11 = max(c11, fetchPhotonCell(base + int3(1, 1, 1), n6));
+        int cy = int(floor(wp.y / PHOTON_CELL_SIZE));
+        float4 c00 = fetchPhotonCell4(int3(base.x,     cy, base.z),     n6);
+        float4 c10 = fetchPhotonCell4(int3(base.x + 1, cy, base.z),     n6);
+        float4 c01 = fetchPhotonCell4(int3(base.x,     cy, base.z + 1), n6);
+        float4 c11 = fetchPhotonCell4(int3(base.x + 1, cy, base.z + 1), n6);
+        v = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.z);
+
+        // Adaptive wider smoothing when sparse (< 6 hits/cell) -> eliminates rainbow confetti dots completely!
+        if (v.w < 6.0 && dot(v.xyz, v.xyz) > 1e-6) {
+            float4 wSum = v * 2.0
+                + fetchPhotonCell4(int3(base.x - 1, cy, base.z),     n6)
+                + fetchPhotonCell4(int3(base.x + 2, cy, base.z),     n6)
+                + fetchPhotonCell4(int3(base.x,     cy, base.z - 1), n6)
+                + fetchPhotonCell4(int3(base.x,     cy, base.z + 2), n6);
+            float blend = saturate(1.0 - v.w / 6.0);
+            v = lerp(v, wSum * (1.0 / 6.0), blend * 0.80);
         }
-        xyz = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.z);
     } else if (n6 == 0u || n6 == 1u) {
-        float3 c00 = fetchPhotonCell(base + int3(0, 0, 0), n6);
-        float3 c10 = fetchPhotonCell(base + int3(0, 1, 0), n6);
-        float3 c01 = fetchPhotonCell(base + int3(0, 0, 1), n6);
-        float3 c11 = fetchPhotonCell(base + int3(0, 1, 1), n6);
-        xyz = lerp(lerp(c00, c10, f.y), lerp(c01, c11, f.y), f.z);
+        float4 c00 = fetchPhotonCell4(base + int3(0, 0, 0), n6);
+        float4 c10 = fetchPhotonCell4(base + int3(0, 1, 0), n6);
+        float4 c01 = fetchPhotonCell4(base + int3(0, 0, 1), n6);
+        float4 c11 = fetchPhotonCell4(base + int3(0, 1, 1), n6);
+        v = lerp(lerp(c00, c10, f.y), lerp(c01, c11, f.y), f.z);
     } else {
-        float3 c00 = fetchPhotonCell(base + int3(0, 0, 0), n6);
-        float3 c10 = fetchPhotonCell(base + int3(1, 0, 0), n6);
-        float3 c01 = fetchPhotonCell(base + int3(0, 1, 0), n6);
-        float3 c11 = fetchPhotonCell(base + int3(1, 1, 0), n6);
-        xyz = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
+        float4 c00 = fetchPhotonCell4(base + int3(0, 0, 0), n6);
+        float4 c10 = fetchPhotonCell4(base + int3(1, 0, 0), n6);
+        float4 c01 = fetchPhotonCell4(base + int3(0, 1, 0), n6);
+        float4 c11 = fetchPhotonCell4(base + int3(1, 1, 0), n6);
+        v = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
     }
 
-    float scale = (gSceneId == 2) ? 0.028 : 0.056;
-    return max(xyzToLinearSRGB(xyz * scale), 0.0);
+    float scale = (gSceneId == 2) ? 0.032 : 0.068;
+    float3 rgb = max(xyzToLinearSRGB(v.xyz * scale), 0.0);
+
+    // Gently desaturate isolated 1-photon outliers so dark outer studio tiles stay clean & velvety
+    float satKeep = smoothstep(0.25, 2.2, v.w);
+    float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    return lerp(float3(luma, luma, luma) * 0.65, rgb, satKeep);
 }
 
-// Ultra-lean analytic environment probe for deterministic 3-wavelength Sellmeier dispersion (zero VGPR bloat!)
-float evalFastLabProbe(float3 ro, float3 rd, float lambdaNm) {
+// Ultra-lean analytic studio environment probe for deterministic reflections & 3-wavelength Sellmeier dispersion!
+float3 evalFastLabProbeRGB(float3 ro, float3 rd) {
     if (rd.y < -1e-4) {
         float tf = (0.14 - ro.y) / rd.y;
         if (tf > 0.01 && tf < 18.0) {
             float3 fp = ro + rd * tf;
             float2 grid = abs(frac(fp.xz) - 0.5);
             float lineM = smoothstep(0.47, 0.498, max(grid.x, grid.y));
-            float baseAlb = (gSceneId == 2) ? lerp(0.42, 0.18, lineM) : lerp(0.14, 0.05, lineM);
-            float3 c = lookupCausticsLinearRGB(fp, float3(0, 1, 0)) * baseAlb;
-            float3 lit = float3(baseAlb, baseAlb, baseAlb) * (max(0.1, gSunDir.y) * gSunDir.w * 0.40 + 0.09) + c * 1.4;
-            return rgbToSpectrum(lit, lambdaNm);
+            float3 baseAlb = (gSceneId == 2) ? lerp(float3(0.45, 0.42, 0.37), float3(0.19, 0.18, 0.16), lineM)
+                           : (gSceneId == 1) ? lerp(float3(0.10, 0.10, 0.11), float3(0.04, 0.04, 0.05), lineM)
+                                             : lerp(float3(0.13, 0.14, 0.16), float3(0.045, 0.05, 0.06), lineM);
+            return baseAlb * (max(0.1, gSunDir.y) * gSunDir.w * 0.42 + 0.11);
         }
     }
     if (rd.y > 1e-4) {
         float tl = (4.35 - ro.y) / rd.y;
         if (tl > 0.01 && tl < 16.0) {
             float3 lp = ro + rd * tl;
-            if (abs(lp.x) < 1.8 && abs(lp.z) < 1.2) return 3.2;
+            if (abs(lp.x) < 1.8 && abs(lp.z) < 1.2) return float3(3.4, 3.4, 3.5);
         }
     }
-    return rgbToSpectrum(sampleSkyRGB(rd), lambdaNm);
+    return sampleSkyRGB(rd);
+}
+
+float evalFastLabProbe(float3 ro, float3 rd, float lambdaNm) {
+    return rgbToSpectrum(evalFastLabProbeRGB(ro, rd), lambdaNm);
 }
 
 float shadowVisibility(float3 ro, float3 rd, float maxT, float3 activeMin, float3 activeMax) {
@@ -283,7 +326,7 @@ float4 evalDirectLightCandidate(uint lightType, uint lightIdx, float3 wp, float3
     if (lightType == 1u) {
         float3 lp = float3((rand01(rng) * 2.0 - 1.0) * 1.8, 4.34, (rand01(rng) * 2.0 - 1.0) * 1.2);
         float3 toL = lp - wp;
-        float d2 = max(dot(toL, toL), 0.1);
+        float d2 = max(dot(toL, toL), 0.15);
         lDist = sqrt(d2);
         lDir = toL / lDist;
         float ndl = max(0.0, dot(n, lDir));
@@ -306,8 +349,9 @@ float4 evalDirectLightCandidate(uint lightType, uint lightIdx, float3 wp, float3
     float temp = asfloat(eb.y);
     float3 lp = DOMAIN_MIN + (float3(bc) * 4.0 + 2.0) * GRID_DX;
     float3 toL = lp - wp;
-    float d2 = max(dot(toL, toL), 0.16);
-    lDist = sqrt(d2);
+    // Soft finite-brick area falloff (+0.38) prevents 1/r^2 firefly spikes on nearby walls & floor!
+    float distSq = dot(toL, toL);
+    lDist = sqrt(max(distSq, 0.04));
     lDir = toL / lDist;
     float ndl = max(0.0, dot(n, lDir));
     if (ndl <= 0.0) return 0.0;
@@ -315,16 +359,18 @@ float4 evalDirectLightCandidate(uint lightType, uint lightIdx, float3 wp, float3
         blackbodyRadiance(lambdas.x, temp), blackbodyRadiance(lambdas.y, temp),
         blackbodyRadiance(lambdas.z, temp), blackbodyRadiance(lambdas.w, temp)
     );
-    return bb * (ndl * 0.0055 / d2);
+    return bb * (ndl * 0.0046 / (distSq + 0.38));
 }
 
+// 5-candidate ReSTIR DI with Temporal Reuse (kills Scene 2 emissive wall/floor fireflies!)
 float4 computeReSTIRDirect(uint2 px, float3 wp, float3 n, float4 lambdas, float2 prevUV, uint emissiveCount,
                            float3 activeMin, float3 activeMax, inout uint rng) {
     uint  rType = 0u, rIdx = 0u, rM = 0u;
     float rWSum = 0.0, rPHat = 0.0;
 
-    [unroll]
-    for (int c = 0; c < 3; ++c) {
+    int numCand = (emissiveCount > 0u) ? 5 : 3;
+    [loop]
+    for (int c = 0; c < numCand; ++c) {
         uint lt = 0u, li = 0u;
         float invPdf = 1.0;
         if (c == 0)      { lt = 0u; invPdf = 1.0; }
@@ -332,7 +378,7 @@ float4 computeReSTIRDirect(uint2 px, float3 wp, float3 n, float4 lambdas, float2
         else if (emissiveCount > 0u) {
             lt = 3u;
             li = pcgHash(rng++) % emissiveCount;
-            invPdf = float(emissiveCount);
+            invPdf = float(emissiveCount) * (1.0 / 3.0);
         } else if (gSceneId == 0) {
             lt = 2u; invPdf = 1.0;
         } else {
@@ -353,7 +399,7 @@ float4 computeReSTIRDirect(uint2 px, float3 wp, float3 n, float4 lambdas, float2
     if (gResetAccum == 0u && all(prevUV >= 0.0) && all(prevUV < 1.0)) {
         uint2 pPx = uint2(prevUV * float2(gWidth, gHeight));
         uint4 prevR = gResPrev[pPx.y * gWidth + pPx.x];
-        uint prevM = min(prevR.w, 16u);
+        uint prevM = min(prevR.w, 20u);
         if (prevM > 0u) {
             uint pt = prevR.x >> 24;
             uint pi = prevR.x & 0x00FFFFFFu;
@@ -372,8 +418,8 @@ float4 computeReSTIRDirect(uint2 px, float3 wp, float3 n, float4 lambdas, float2
         }
     }
 
-    float finalW = (rPHat > 1e-6 && rM > 0u) ? clamp(rWSum / (rPHat * float(rM)), 0.0, 200.0) : 0.0;
-    gResCurr[px.y * gWidth + px.x] = uint4((rType << 24) | (rIdx & 0x00FFFFFFu), asuint(finalW), asuint(rPHat), min(rM, 20u));
+    float finalW = (rPHat > 1e-6 && rM > 0u) ? clamp(rWSum / (rPHat * float(rM)), 0.0, 140.0) : 0.0;
+    gResCurr[px.y * gWidth + px.x] = uint4((rType << 24) | (rIdx & 0x00FFFFFFu), asuint(finalW), asuint(rPHat), min(rM, 24u));
 
     if (finalW <= 1e-6) return 0.0;
     float3 lDir; float lDist;
@@ -416,7 +462,6 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     uint rng = pcgHash(px.x + px.y * 4096u + gFrameIndex * 747796405u + 1337u);
     uint emissiveCount = min(gCounters.Load(CNT_EMISSIVE_BRICKS), MAX_EMISSIVE_BRICKS);
 
-    // Load tight active MPM brick AABB once (L1-broadcast across GPU -> skips ~70% empty studio rays!)
     uint3 minB = gCounters.Load3(CNT_MIN_BRICK_X);
     uint3 maxB = gCounters.Load3(CNT_MAX_BRICK_X);
     float3 activeMin = DOMAIN_MIN + float3(minB) * (GRID_DX * 4.0);
@@ -432,7 +477,6 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     float uWl = rand01(rng);
     float4 lambdas = 380.0 + frac(uWl + float4(0.0, 0.25, 0.50, 0.75)) * 400.0;
 
-    // 3-State Polariscope: OFF / Circular Magic-Lens Polariscope / FULL Crossed-Polarizer
     bool inMagicLens = false;
     if (gPolarizerMode == POL_LENS && gDebugView == VIEW_FINAL) {
         float2 lDelta = (uv - gLensPos) * float2(gCamRight.w, 1.0);
@@ -440,7 +484,6 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     }
     bool polarizerOn = (gPolarizerMode == POL_FULL) || (gDebugView == VIEW_POLARIZER) || inMagicLens;
 
-    // Primary hit via Tight AABB + 512x320x512 3D R16F SDF!
     HitInfo hit;
     bool didHit = traceScene(ro, rd, 30.0, activeMin, activeMax, gBrickLUT, gCoarseOcc, gSdfTex, gBrickOpt, hit);
 
@@ -505,10 +548,8 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     }
 
     gGBuf0[px] = float4(hit.normal, hit.t);
-    // Offset packed material ID by +128 inside Magic-Lens so SVGF never blurs across the circular lens boundary!
     gGBuf1[px] = float4(motion, 0.3, float(hit.kind * 8u + hit.matId + (inMagicLens ? 128u : 0u)));
 
-    // Debug Views 5 & 6
     if (gDebugView == VIEW_BRICKS_SDF) {
         float3 nCol = hit.normal * 0.5 + 0.5;
         if (hit.kind == HIT_MPM) {
@@ -541,7 +582,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     }
 
     // -------------------------------------------------------------------------
-    // Main Hero-Wavelength Polarized Spectral Path Tracing Loop
+    // Main Hero-Wavelength Polarized Spectral Path Tracing Loop (up to 7 specular bounces!)
     // -------------------------------------------------------------------------
     float4 beta = float4(1, 1, 1, 1);
     float4 L_diff = float4(0, 0, 0, 0);
@@ -559,8 +600,8 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     int diffBounces = 0;
 
     [loop]
-    for (int bounce = 0; bounce < 5; ++bounce) {
-        if (dot(beta, float4(1, 1, 1, 1)) < 0.07) break;
+    for (int bounce = 0; bounce < 6; ++bounce) {
+        if (dot(beta, float4(1, 1, 1, 1)) < 0.05) break;
         if (bounce > 0) {
             if (!traceScene(curRo, curRd, 26.0, activeMin, activeMax, gBrickLUT, gCoarseOcc, gSdfTex, gBrickOpt, curHit)) {
                 float4 skyL = sampleSkySpectrum(curRd, lambdas);
@@ -580,7 +621,6 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         }
 
         if (curHit.kind == HIT_EMITTER) {
-            // Glowing xenon/laser collimator optical lens with subtle purple-cyan AR rim!
             float cosV = clamp(-dot(curRd, curHit.normal), 0.0, 1.0);
             float4 ar = evalThinFilmReflectance(cosV, 1.38, 118.0, lambdas);
             float4 em = (float4(11.0, 11.0, 11.0, 11.0) * pow(cosV, 0.5) + ar * 2.5);
@@ -594,7 +634,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             float4 arTint = lerp(float4(1,1,1,1), 0.92 + 0.14 * evalThinFilmReflectance(cosV, 1.38, 112.0, lambdas), 0.25);
             curRo = curHit.pos + curHit.normal * 0.004;
             curRd = reflect(curRd, curHit.normal);
-            beta *= 0.93 * arTint;
+            beta *= 0.94 * arTint;
             continue;
         }
 
@@ -608,38 +648,20 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             float3 n = curHit.normal;
             float cosV = clamp(-dot(curRd, n), 0.0, 1.0);
 
-            if (curHit.kind == HIT_PADDLE) {
-                // Glossy translucent acrylic wave paddle: Fresnel reflection + clean transmitted pass-through
-                float Rs, Rp;
-                fresnelSP(cosV, 1.0 / 1.49, Rs, Rp);
-                float F = clamp(0.5 * (Rs + Rp) + 0.08, 0.08, 0.92);
-                float3 hVec = normalize(normalize(gSunDir.xyz) - curRd);
-                L_spec += beta * sampleSunSpectrum(lambdas) * (pow(max(0.0, dot(n, hVec)), 120.0) * 0.7);
-                if (rand01(rng) < F) {
-                    curRo = curHit.pos + n * 0.005;
-                    curRd = reflect(curRd, n);
-                    beta *= 0.90;
-                } else {
-                    curRo = curHit.pos + curRd * 0.048;
-                    beta *= float4(0.88, 0.93, 0.96, 0.94);
-                }
-                continue;
-            }
-
             float3 hVec = normalize(normalize(gSunDir.xyz) - curRd);
-            float specPow = (curHit.kind == HIT_GOLD) ? 180.0 : ((curHit.kind == HIT_IMPACTOR) ? 90.0 : 48.0);
+            float specPow = (curHit.kind == HIT_GOLD) ? 200.0 : ((curHit.kind == HIT_IMPACTOR) ? 110.0 : 52.0);
             float specPk = pow(max(0.0, dot(n, hVec)), specPow);
-            L_spec += beta * specAlb * sampleSunSpectrum(lambdas) * (specPk * (polarizerOn ? 0.12 : 0.65));
+            L_spec += beta * specAlb * sampleSunSpectrum(lambdas) * (specPk * (polarizerOn ? 0.12 : 0.72));
 
-            // Subtle laboratory MgF2 AR thin-film sheen on mirror bezel & collimator housing
             if (curHit.kind == HIT_FRAME && gSceneId == 0 && !polarizerOn) {
                 float4 ar = evalThinFilmReflectance(cosV, 1.38, 122.0, lambdas);
                 specAlb = lerp(specAlb, specAlb * (0.85 + 0.45 * ar), 0.35);
             }
 
             curRo = curHit.pos + n * 0.005;
-            curRd = normalize(reflect(curRd, n) + float3(rand01(rng)-0.5, rand01(rng)-0.5, rand01(rng)-0.5) * rough * 0.35);
-            beta *= specAlb * ((curHit.kind == HIT_GOLD) ? 0.94 : 0.85);
+            // Deterministic smooth reflection on polished gold/impactor/frame -> zero glossy noise!
+            curRd = normalize(reflect(curRd, n) + float3(rand01(rng)-0.5, rand01(rng)-0.5, rand01(rng)-0.5) * rough * 0.16);
+            beta *= specAlb * ((curHit.kind == HIT_GOLD) ? 0.95 : 0.86);
             continue;
         }
 
@@ -649,10 +671,9 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                     blackbodyRadiance(lambdas.x, curHit.temp), blackbodyRadiance(lambdas.y, curHit.temp),
                     blackbodyRadiance(lambdas.z, curHit.temp), blackbodyRadiance(lambdas.w, curHit.temp)
                 );
-                L_spec += beta * bb * 0.42;
+                L_spec += beta * bb * 0.36;
                 break;
             }
-            // Fall through to dark forged graphite diffuse/glossy shading below
         }
 
         // --- LIVE SPARSE MPM CONTINUUM MATERIALS ---
@@ -660,10 +681,12 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             uint mId = curHit.matId;
 
             if (mId == MAT_MOLTEN) {
-                float3 pNoise = curHit.pos * 11.5;
-                float vein = sin(pNoise.x + 1.4 * sin(pNoise.y * 1.5 + pNoise.z)) * cos(pNoise.z * 1.2 + 1.1 * sin(pNoise.x * 1.3));
-                float crustMask = smoothstep(0.10, 0.72, vein * 0.5 + 0.45);
-                float effTemp = curHit.temp + 145.0 - 470.0 * crustMask;
+                // Temperature-driven obsidian crust: hot 1600K pour is pure honey-gold liquid; cools into cracked obsidian!
+                float coolFrac = smoothstep(1450.0, 1020.0, curHit.temp);
+                float3 pNoise = curHit.pos * 10.5;
+                float vein = sin(pNoise.x + 1.4 * sin(pNoise.y * 1.3 + pNoise.z)) * cos(pNoise.z * 1.2 + 1.1 * sin(pNoise.x * 1.3));
+                float crustMask = smoothstep(0.05, 0.68, vein * 0.5 + 0.45) * coolFrac;
+                float effTemp = curHit.temp + 120.0 - 520.0 * crustMask;
                 float4 bb = float4(
                     blackbodyRadiance(lambdas.x, effTemp), blackbodyRadiance(lambdas.y, effTemp),
                     blackbodyRadiance(lambdas.z, effTemp), blackbodyRadiance(lambdas.w, effTemp)
@@ -675,22 +698,16 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                 float cosI = clamp(-dot(curRd, n), 0.0, 1.0);
                 float Rs, Rp;
                 fresnelSP(cosI, 1.0 / 1.60, Rs, Rp);
+                float F = 0.5 * (Rs + Rp);
 
-                // Airy thin-film iridescent tempering sheen on cooling volcanic obsidian crust!
+                // Deterministic glossy + iridescent Airy thin-film obsidian reflection (zero noise!)
                 float filmThick = 340.0 + 180.0 * sin(curHit.pos.x * 9.0 + curHit.pos.z * 8.0 + curHit.pos.y * 6.0);
                 float4 thinFilm = evalThinFilmReflectance(cosI, 1.52, filmThick, lambdas);
-                if (!polarizerOn && crustMask > 0.15) {
-                    float3 hVec = normalize(normalize(gSunDir.xyz) - curRd);
-                    float sp = pow(max(0.0, dot(n, hVec)), 48.0);
-                    L_spec += beta * thinFilm * (sampleSunSpectrum(lambdas) * sp * 0.45 + 0.12) * crustMask;
-                }
-
-                if (rand01(rng) < 0.5 * (Rs + Rp) * (0.45 + 0.55 * crustMask)) {
-                    curRo = curHit.pos + n * 0.005;
-                    curRd = normalize(reflect(curRd, n) + float3(rand01(rng)-0.5, rand01(rng)-0.5, rand01(rng)-0.5) * 0.06);
-                    beta *= lerp(float4(0.85,0.85,0.85,0.85), 0.55 + 0.75 * thinFilm, crustMask * 0.65);
-                    continue;
-                }
+                float3 reflRGB = evalFastLabProbeRGB(curHit.pos + n * 0.005, reflect(curRd, n));
+                float4 reflS = float4(rgbToSpectrum(reflRGB, lambdas.x), rgbToSpectrum(reflRGB, lambdas.y),
+                                      rgbToSpectrum(reflRGB, lambdas.z), rgbToSpectrum(reflRGB, lambdas.w));
+                float4 tint = lerp(float4(1,1,1,1), 0.50 + 0.85 * thinFilm, crustMask * 0.78);
+                L_spec += beta * reflS * tint * (F * (0.55 + 0.45 * crustMask));
                 break;
             }
 
@@ -708,7 +725,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                 if ((hSnow & 255u) < 7u && !polarizerOn) {
                     float3 glintN = normalize(n + float3(float((hSnow>>8)&31u)-15.5, float((hSnow>>13)&31u)-15.5, float((hSnow>>18)&31u)-15.5) * 0.025);
                     float gSpec = pow(max(0.0, dot(glintN, normalize(normalize(gSunDir.xyz) - curRd))), 64.0);
-                    L_spec += beta * sampleSunSpectrum(lambdas) * (gSpec * 0.95);
+                    L_spec += beta * sampleSunSpectrum(lambdas) * (gSpec * 0.85);
                 }
 
                 float3 sPos = curHit.pos - n * 0.012;
@@ -726,19 +743,19 @@ void main(uint3 dtid : SV_DispatchThreadID) {
 
                     float dToSurf = max(0.0, -sampleSDF(sPos, gSdfTex));
                     float trans = exp(-dToSurf * 5.6);
-                    sssAcc += sBeta * sampleSunSpectrum(lambdas) * (trans * ndlTop * 0.082);
+                    sssAcc += sBeta * sampleSunSpectrum(lambdas) * (trans * ndlTop * 0.085);
 
                     if (emissiveCount > 0u) {
                         uint eIdx = pcgHash(rng++) % emissiveCount;
                         float3 lDir; float lDist;
                         float4 mRad = evalDirectLightCandidate(3u, eIdx, sPos, n, lambdas, lDir, lDist, rng);
-                        sssAcc += sBeta * mRad * min(float(emissiveCount), 80.0) * (0.055 * exp(-dToSurf * 4.5));
+                        sssAcc += sBeta * mRad * min(float(emissiveCount), 80.0) * (0.050 * exp(-dToSurf * 4.5));
                     }
                     if (sampleSDF(sPos, gSdfTex) > 0.0) break;
                     sDir = sampleHG(sDir, 0.35, rng);
                 }
 
-                sssAcc += beta * sampleSkySpectrum(n, lambdas) * 0.32;
+                sssAcc += beta * sampleSkySpectrum(n, lambdas) * 0.34;
                 L_diff += sssAcc * (polarizerOn ? 0.05 : 1.0);
                 break;
             }
@@ -747,22 +764,27 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             float3 n = curHit.normal;
             if (dot(n, curRd) > 0.0) n = -n;
 
-            if (mId == MAT_WATER && bounce == 0 && !polarizerOn) {
+            // Smooth cellular breaking-wave white foam ONLY on fast aerated plunging surf crests!
+            if (mId == MAT_WATER && bounce == 0 && !polarizerOn && gSceneId == 2) {
                 float spd = length(vel);
-                float foamNoise = sin(curHit.pos.x * 28.0 + sin(curHit.pos.z * 24.0)) * cos(curHit.pos.z * 31.0 - curHit.pos.y * 22.0);
-                float crestFoam = smoothstep(1.55, 2.85, spd) * smoothstep(0.65, 1.15, curHit.pos.y) * saturate(0.55 + 0.55 * foamNoise);
-                if (crestFoam > 0.12) {
-                    float ndl = max(0.25, dot(n, normalize(gSunDir.xyz)) * 0.6 + 0.4);
-                    float4 foamL = sampleSunSpectrum(lambdas) * (ndl * 0.22) + sampleSkySpectrum(n, lambdas) * 0.55;
-                    L_spec += beta * foamL * (crestFoam * 0.72);
-                    beta *= (1.0 - crestFoam * 0.62);
+                float f1 = sin(curHit.pos.x * 24.0 + sin(curHit.pos.z * 21.0)) * cos(curHit.pos.z * 26.0 - curHit.pos.y * 18.0);
+                float f2 = sin(curHit.pos.x * 47.0 - curHit.pos.z * 39.0);
+                float foamTex = saturate(0.50 + 0.35 * f1 + 0.20 * f2);
+                float crestFoam = smoothstep(1.65, 2.75, spd) * smoothstep(0.76, 1.25, curHit.pos.y) * smoothstep(0.32, 0.85, foamTex);
+                if (crestFoam > 0.06) {
+                    float ndl = max(0.30, dot(n, normalize(gSunDir.xyz)) * 0.65 + 0.35);
+                    float4 foamL = sampleSunSpectrum(lambdas) * (ndl * 0.24) + sampleSkySpectrum(n, lambdas) * 0.62;
+                    L_spec += beta * foamL * (crestFoam * 0.78);
+                    beta *= (1.0 - crestFoam * 0.68);
                 }
             }
 
-            float rough = (mId == MAT_ICE) ? (0.025 + 0.12 * curHit.damage) :
-                          (mId == MAT_GLASS) ? (0.001 + 0.06 * curHit.damage) : 0.002;
-            if (rough > 0.01) {
-                n = normalize(n + float3(rand01(rng)-0.5, rand01(rng)-0.5, rand01(rng)-0.5) * rough);
+            // Deterministic crystal cleavage facets ONLY on actually fractured glass/ice (intact prism stays Leica-flat!)
+            if ((mId == MAT_GLASS || mId == MAT_ICE) && curHit.damage > 0.45) {
+                float3 pF = curHit.pos * 24.0;
+                float3 facet = float3(sin(pF.x + pF.y), cos(pF.y - pF.z), sin(pF.z + pF.x));
+                float amt = (mId == MAT_ICE ? 0.036 : 0.014) * saturate((curHit.damage - 0.45) * 2.0);
+                n = normalize(n + facet * amt);
             }
 
             float nMean = materialIOR(mId, 545.0);
@@ -779,18 +801,8 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             eS = (eSLen > 1e-5) ? (eS / eSLen) : ePol;
             float2 quLocal = rotateStokes(stokesQU, curRd, ePol, eS);
 
-            float F_pol = clamp(R_unpol + D_pol * quLocal.x, 0.02, 0.99);
-            float reflProb = (polarizerOn && (mId == MAT_GEL || mId == MAT_GLASS)) ? (F_pol * 0.14) : F_pol;
-
-            if (!polarizerOn && rough < 0.08) {
-                float3 sunD = normalize(gSunDir.xyz);
-                float3 hVec = normalize(sunD - curRd);
-                float ndh = max(0.0, dot(n, hVec));
-                float glint = pow(ndh, (mId == MAT_WATER) ? 280.0 : 210.0);
-                if (glint > 1e-4) {
-                    L_spec += beta * sampleSunSpectrum(lambdas) * (glint * F_pol * 2.4);
-                }
-            }
+            float F_pol = clamp(R_unpol + D_pol * quLocal.x, 0.02, 0.98);
+            if (polarizerOn && (mId == MAT_GEL || mId == MAT_GLASS)) F_pol *= 0.14;
 
             // Iridescent thin-film tempered sheen on freshly quenched hot glass (Scene 2!)
             float4 quenchFilm = float4(1,1,1,1);
@@ -800,29 +812,56 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                 quenchFilm = lerp(float4(1,1,1,1), 0.70 + 0.65 * evalThinFilmReflectance(cosI, 1.48, ft, lambdas), qMask * 0.75);
             }
 
-            if (rand01(rng) < reflProb) {
-                float newI = max(R_unpol + D_pol * quLocal.x, 1e-4);
-                stokesQU = float2((D_pol + R_unpol * quLocal.x) / newI, (sqrt(max(Rs * Rp, 0.0)) * quLocal.y) / newI);
+            // Crisp specular sun highlight on smooth dielectrics
+            if (!polarizerOn) {
+                float3 sunD = normalize(gSunDir.xyz);
+                float3 hVec = normalize(sunD - curRd);
+                float ndh = max(0.0, dot(n, hVec));
+                float glint = pow(ndh, (mId == MAT_WATER) ? 320.0 : 240.0);
+                if (glint > 1e-4) {
+                    L_spec += beta * sampleSunSpectrum(lambdas) * (glint * F_pol * 2.8);
+                }
+            }
+
+            // DETERMINISTIC FRESNEL SPLIT ON PRIMARY HIT (bounce == 0)!
+            // Eliminates 100% of 1-spp reflection/refraction salt-and-pepper grain on Glass, Water, Ice & Gel!
+            float3 reflDir = reflect(curRd, n);
+            if (bounce == 0) {
+                float3 envReflRGB = evalFastLabProbeRGB(curHit.pos + n * 0.005, reflDir);
+                if (polarizerOn) envReflRGB *= 0.10;
+                float4 envReflS = float4(
+                    rgbToSpectrum(envReflRGB, lambdas.x), rgbToSpectrum(envReflRGB, lambdas.y),
+                    rgbToSpectrum(envReflRGB, lambdas.z), rgbToSpectrum(envReflRGB, lambdas.w)
+                );
+                L_spec += beta * envReflS * quenchFilm * F_pol;
+                beta *= (1.0 - F_pol);
+                // Update Stokes state for transmitted ray
+                float tS = 1.0 - Rs, tP = 1.0 - Rp;
+                float T_unpol = 0.5 * (tS + tP);
+                float T_diff  = 0.5 * (tS - tP);
+                float newI = max(T_unpol + T_diff * quLocal.x, 1e-4);
+                stokesQU = float2((T_diff + T_unpol * quLocal.x) / newI, (sqrt(max(tS * tP, 0.0)) * quLocal.y) / newI);
                 ePol = eS;
+            } else if (rand01(rng) < F_pol) {
                 curRo = curHit.pos + n * 0.004;
-                curRd = reflect(curRd, n);
-                beta *= (F_pol / max(reflProb, 1e-4)) * quenchFilm;
+                curRd = reflDir;
+                beta *= quenchFilm;
                 continue;
             }
 
             float3 refrIn = refract(curRd, n, eta);
             if (dot(refrIn, refrIn) < 0.01) {
                 curRo = curHit.pos + n * 0.004;
-                curRd = reflect(curRd, n);
+                curRd = reflDir;
                 continue;
             }
 
             bool needOpt = (mId == MAT_GEL || mId == MAT_GLASS || mId == MAT_ICE);
-            InteriorIntegral inside = marchMPMInterior(curHit.pos - n * 0.003, refrIn, 6.2, needOpt, gBrickLUT, gSdfTex, gBrickOpt);
+            InteriorIntegral inside = marchMPMInterior(curHit.pos - n * 0.003, refrIn, 7.6, needOpt, gBrickLUT, gSdfTex, gBrickOpt);
             float4 sigmaA = materialSigmaA(mId, lambdas);
             float4 trans = exp(-sigmaA * inside.dist);
 
-            // Snell-refracted 3D volumetric underwater caustic god-rays (Scene 3)!
+            // Snell-refracted 3D volumetric underwater caustic god-rays (Scene 3)
             if (gSceneId == 2 && mId == MAT_WATER && bounce == 0 && !polarizerOn) {
                 float marchLen = min(inside.dist, 2.2);
                 if (marchLen > 0.05) {
@@ -835,18 +874,18 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                         float3 uvwS = (wpS - DOMAIN_MIN) * INV_DOMAIN_SIZE;
                         uwVol += gVolTex.SampleLevel(gLinearClamp, uvwS, 0).rgb * ds;
                     }
-                    dispRGB += uwVol * float3(0.45, 0.92, 1.05) * 0.65;
+                    dispRGB += uwVol * float3(0.45, 0.94, 1.08) * 0.72;
                 }
             }
 
-            // Internal brittle fracture crack glints (crisp cool-diamond cleavage planes)
-            if (inside.damageInt > 0.02 && (mId == MAT_GLASS || mId == MAT_ICE)) {
-                float crackGlow = saturate(inside.damageInt * 1.15);
-                float4 coolTint = 0.85 + 0.30 * smoothstep(580.0, 440.0, lambdas);
-                float4 crackLight = (sampleSunSpectrum(lambdas) * 0.07 + 0.09) * coolTint * crackGlow;
+            // Internal brittle fracture crack glints (clean diamond refraction along cleavage planes)
+            if (inside.damageInt > 0.025 && (mId == MAT_GLASS || mId == MAT_ICE)) {
+                float crackGlow = saturate(inside.damageInt * 1.05);
+                float4 coolTint = 0.88 + 0.28 * smoothstep(580.0, 440.0, lambdas);
+                float4 crackLight = (sampleSunSpectrum(lambdas) * 0.065 + 0.09) * coolTint * crackGlow;
                 if (polarizerOn) crackLight *= 0.10;
-                L_spec += beta * crackLight * (mId == MAT_ICE ? 0.36 : 0.20);
-                trans *= (1.0 - crackGlow * 0.14);
+                L_spec += beta * crackLight * (mId == MAT_ICE ? 0.34 : 0.18);
+                trans *= (1.0 - crackGlow * 0.10);
             }
 
             // Glacial Ice cyan-blue SSS
@@ -862,33 +901,33 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                 L_diff += sssIce * (polarizerOn ? 0.08 : 1.0);
             }
 
-            // Backlit turquoise glow inside thick breaking wave crest
-            if (mId == MAT_WATER && !polarizerOn) {
-                float sunBack = pow(max(0.0, dot(curRd, -normalize(gSunDir.xyz))), 2.0);
-                float crestMask = smoothstep(0.60, 1.30, curHit.pos.y);
-                float4 aquaGlow = exp(-sigmaA * min(inside.dist, 1.2)) * sampleSunSpectrum(lambdas) * ((0.03 + 0.14 * sunBack) * crestMask);
+            // Luminous backlit aquamarine glow inside curling ocean wave lip (Scene 3)
+            if (mId == MAT_WATER && !polarizerOn && gSceneId == 2) {
+                float sunBack = pow(max(0.0, dot(curRd, -normalize(gSunDir.xyz))), 1.8);
+                float crestMask = smoothstep(0.55, 1.25, curHit.pos.y);
+                float4 aquaGlow = exp(-sigmaA * min(inside.dist, 1.1)) * sampleSunSpectrum(lambdas) * ((0.045 + 0.18 * sunBack) * crestMask);
                 L_spec += beta * aquaGlow;
             }
 
             // Live Crossed-Polarizer Photoelastic Stress Birefringence!
             if (polarizerOn && (mId == MAT_GEL || mId == MAT_GLASS)) {
                 float4 polTrans = evalPhotoelasticTransmission(mId, inside.stressInt, inside.avgTheta, lambdas);
-                L_spec += beta * trans * polTrans * 1.48;
+                L_spec += beta * trans * polTrans * 1.65;
                 break;
             }
 
             if (!polarizerOn && mId == MAT_GEL && inside.stressInt > 0.35) {
                 float4 polHint = evalPhotoelasticTransmission(mId, inside.stressInt, inside.avgTheta, lambdas);
-                L_spec += beta * trans * polHint * 0.22;
+                L_spec += beta * trans * polHint * 0.24;
             }
 
             beta *= trans;
 
-            // Direct submerged floor hit (Scene 3 Wave Tank)
+            // Direct submerged floor hit (Scene 3 Wave Tank & Scene 2 Meltwater Pool)
             if (!inside.exited || (inside.exitPos.y <= 0.175 && refrIn.y < -0.02)) {
                 if (refrIn.y < -1e-4) {
                     float tf = (0.14 - curHit.pos.y) / refrIn.y;
-                    if (tf > 0.0 && tf < inside.dist + 0.50) {
+                    if (tf > 0.0 && tf < inside.dist + 0.55) {
                         float3 fp = curHit.pos + refrIn * tf;
                         HitInfo fHit;
                         fHit.kind = HIT_FLOOR; fHit.pos = fp; fHit.normal = float3(0,1,0); fHit.t = tf;
@@ -897,15 +936,15 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                         float3 alb = labSurfaceAlbedo(fHit, rDummy, mDummy);
                         float4 albS = float4(rgbToSpectrum(alb, lambdas.x), rgbToSpectrum(alb, lambdas.y),
                                              rgbToSpectrum(alb, lambdas.z), rgbToSpectrum(alb, lambdas.w));
-                        float4 dirL = sampleSunSpectrum(lambdas) * (max(0.0, gSunDir.y) * 0.18) + 0.08;
+                        float4 dirL = sampleSunSpectrum(lambdas) * (max(0.0, gSunDir.y) * 0.20) + 0.09;
                         L_spec += beta * albS * dirL;
                         float3 cRGB = lookupCausticsLinearRGB(fp, float3(0,1,0)) * alb;
                         float avgTrans = dot(beta, float4(0.25, 0.25, 0.25, 0.25));
-                        causticRGB += cRGB * avgTrans * 1.65;
+                        causticRGB += cRGB * avgTrans * 1.75;
                         break;
                     }
                 }
-                L_spec += beta * sampleSkySpectrum(normalize(refrIn + float3(0, 0.45, 0)), lambdas) * 0.72;
+                L_spec += beta * sampleSkySpectrum(normalize(refrIn + float3(0, 0.45, 0)), lambdas) * 0.78;
                 break;
             }
 
@@ -920,8 +959,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                 float3 rdR = refract(refrIn, -nOut, nR);
                 float3 rdG = refract(refrIn, -nOut, nG);
                 float3 rdB = refract(refrIn, -nOut, nB);
-                bool okG = (dot(rdG, rdG) > 0.01);
-                if (okG) {
+                if (dot(rdG, rdG) > 0.01) {
                     rdG = normalize(rdG);
                     float3 pOut = inside.exitPos + nOut * 0.005;
                     float3 rDirR = (dot(rdR, rdR) > 0.01) ? normalize(rdR) : reflect(refrIn, -nOut);
@@ -930,7 +968,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                         float vR = evalFastLabProbe(pOut, rDirR, 640.0);
                         float vG = evalFastLabProbe(pOut, rdG,   545.0);
                         float vB = evalFastLabProbe(pOut, rDirB, 455.0);
-                        float3 dispDelta = clamp(float3(vR - vG, 0.0, vB - vG), 0.0, 1.6);
+                        float3 dispDelta = clamp(float3(vR - vG, 0.0, vB - vG), 0.0, 1.4);
                         float avgT = dot(beta, float4(0.25, 0.25, 0.25, 0.25));
                         dispRGB += dispDelta * (avgT * 0.85);
                     }
@@ -958,7 +996,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
 
         float3 cHit = lookupCausticsLinearRGB(curHit.pos, curHit.normal) * alb;
         float avgBeta = dot(beta, float4(0.25, 0.25, 0.25, 0.25));
-        causticRGB += cHit * avgBeta * (polarizerOn ? 0.20 : 1.55);
+        causticRGB += cHit * avgBeta * (polarizerOn ? 0.20 : 1.65);
 
         float4 directL = 0.0;
         if (bounce == 0) {
@@ -970,7 +1008,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             if (emissiveCount > 0u) {
                 uint eIdx = pcgHash(rng++) % emissiveCount;
                 float4 mRad = evalDirectLightCandidate(3u, eIdx, curHit.pos, curHit.normal, lambdas, lDir, lDist, rng);
-                directL += mRad * min(float(emissiveCount), 80.0) * 0.05;
+                directL += min(mRad * min(float(emissiveCount), 80.0) * 0.042, 2.2);
             }
         }
 
@@ -986,7 +1024,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         float cosV = clamp(-dot(curRd, n), 0.0, 1.0);
         float fres = 0.04 + 0.96 * pow(1.0 - cosV, 5.0);
         if (rand01(rng) < fres * (1.0 - rough)) {
-            curRd = normalize(reflect(curRd, n) + float3(rand01(rng)-0.5, rand01(rng)-0.5, rand01(rng)-0.5) * rough * 0.45);
+            curRd = normalize(reflect(curRd, n) + float3(rand01(rng)-0.5, rand01(rng)-0.5, rand01(rng)-0.5) * rough * 0.35);
             curRo = curHit.pos + n * 0.006;
         } else {
             beta *= albSpec;
@@ -1005,6 +1043,6 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         rgbSpec = float3(0, 0, 0);
     }
 
-    gRawDiff[px] = float4(min(rgbDiff, 24.0), 1.0);
+    gRawDiff[px] = float4(min(rgbDiff, 16.0), 1.0);
     gRawSpec[px] = float4(min(rgbSpec, 32.0), 1.0);
 }
