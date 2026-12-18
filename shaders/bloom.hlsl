@@ -6,9 +6,10 @@
 // gPush.u0 == 2: Additive tent upsample mip k+1 -> mip k
 // gPush.u1 = dstW, gPush.u2 = dstH, gPush.f0 = threshold/intensity
 
-Texture2D<float4> gSrcA : register(t8);
-Texture2D<float4> gSrcB : register(t9);
-RWTexture2D<float4> gDst : register(u8);
+Texture2D<float4> gSrcA      : register(t8);
+Texture2D<float4> gSrcB      : register(t9);
+Texture2D<float4> gAlbedoTex : register(t10);
+RWTexture2D<float4> gDst     : register(u8);
 
 float3 softThreshold(float3 c, float thresh) {
     float b = max(c.r, max(c.g, c.b));
@@ -30,12 +31,16 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     uint mode = gPush.u0;
 
     if (mode == 0) {
-        // Karis-weighted 4-tap HDR prefilter combining denoised Diff + Spec
+        // Karis-weighted 4-tap HDR prefilter combining re-modulated Diff*Albedo + Spec
         float2 d = invDst * 0.5;
-        float3 s0 = gSrcA.SampleLevel(gLinearClamp, uv + float2(-d.x, -d.y), 0).rgb + gSrcB.SampleLevel(gLinearClamp, uv + float2(-d.x, -d.y), 0).rgb;
-        float3 s1 = gSrcA.SampleLevel(gLinearClamp, uv + float2( d.x, -d.y), 0).rgb + gSrcB.SampleLevel(gLinearClamp, uv + float2( d.x, -d.y), 0).rgb;
-        float3 s2 = gSrcA.SampleLevel(gLinearClamp, uv + float2(-d.x,  d.y), 0).rgb + gSrcB.SampleLevel(gLinearClamp, uv + float2(-d.x,  d.y), 0).rgb;
-        float3 s3 = gSrcA.SampleLevel(gLinearClamp, uv + float2( d.x,  d.y), 0).rgb + gSrcB.SampleLevel(gLinearClamp, uv + float2( d.x,  d.y), 0).rgb;
+        float2 uv0 = uv + float2(-d.x, -d.y);
+        float2 uv1 = uv + float2( d.x, -d.y);
+        float2 uv2 = uv + float2(-d.x,  d.y);
+        float2 uv3 = uv + float2( d.x,  d.y);
+        float3 s0 = gSrcA.SampleLevel(gLinearClamp, uv0, 0).rgb * gAlbedoTex.SampleLevel(gLinearClamp, uv0, 0).rgb + gSrcB.SampleLevel(gLinearClamp, uv0, 0).rgb;
+        float3 s1 = gSrcA.SampleLevel(gLinearClamp, uv1, 0).rgb * gAlbedoTex.SampleLevel(gLinearClamp, uv1, 0).rgb + gSrcB.SampleLevel(gLinearClamp, uv1, 0).rgb;
+        float3 s2 = gSrcA.SampleLevel(gLinearClamp, uv2, 0).rgb * gAlbedoTex.SampleLevel(gLinearClamp, uv2, 0).rgb + gSrcB.SampleLevel(gLinearClamp, uv2, 0).rgb;
+        float3 s3 = gSrcA.SampleLevel(gLinearClamp, uv3, 0).rgb * gAlbedoTex.SampleLevel(gLinearClamp, uv3, 0).rgb + gSrcB.SampleLevel(gLinearClamp, uv3, 0).rgb;
 
         float thresh = gPush.f0;
         s0 = softThreshold(s0, thresh);

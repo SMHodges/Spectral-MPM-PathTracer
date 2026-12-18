@@ -29,7 +29,7 @@ void main(uint3 dtid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint tid : S
         int3(0,0,0), int3(1,0,0), int3(-1,0,0),
         int3(0,1,0), int3(0,-1,0), int3(0,0,1), int3(0,0,-1)
     };
-    static const float w7[7] = { 3.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
+    static const float w7[7] = { 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
 
     float3 xyzAcc = float3(0, 0, 0);
     float  densAcc = 0.0;

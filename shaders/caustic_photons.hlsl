@@ -184,7 +184,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         float3 axis = normalize(gSpotDir.xyz);
         float3 t1 = normalize(cross(abs(axis.y) < 0.9 ? float3(0,1,0) : float3(1,0,0), axis));
         float3 t2 = cross(axis, t1);
-        float aR = sqrt(rand01(rng)) * 0.082;
+        float aR = sqrt(rand01(rng)) * 0.095;
         float aPhi = rand01(rng) * TWO_PI;
         float3 src = gSpotPos.xyz + (t1 * cos(aPhi) + t2 * sin(aPhi)) * aR + axis * 0.02;
         float3 target = float3(0.45 + (rand01(rng) - 0.5) * 0.48, 0.84 + (rand01(rng) - 0.5) * 0.62, (rand01(rng) - 0.5) * 0.34);
@@ -234,10 +234,10 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         if (gSceneId == 0) {
             if (isSpotBeam && bounce == 0) {
                 // Crisp collimated white-light beam emerging from collimator aperture to prism
-                depositVolSegment(ro, segEnd, flux, 0.00024, 4u, rng);
+                depositVolSegment(ro, segEnd, flux, 0.00024, 6u, rng);
             } else if (hadSpecular && bounce > 0) {
                 // Vivid dispersed 3D rainbow light shafts fanning through lab air after refraction/reflection!
-                depositVolSegment(ro, segEnd, flux, isSpotBeam ? 0.0022 : 0.00055, 5u, rng);
+                depositVolSegment(ro, segEnd, flux, isSpotBeam ? 0.0022 : 0.00055, 6u, rng);
             }
         } else if (gSceneId == 1 && isMoltenBeam && bounce == 0 && (idx & 3u) == 0u) {
             // Subtle incandescent firelight volumetric haze around molten pour
@@ -341,7 +341,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             break;
         }
 
-        if (hadSpecular && (hit.kind == HIT_FLOOR || hit.kind == HIT_WALL)) {
+        if (hadSpecular && (hit.kind == HIT_FLOOR || hit.kind == HIT_WALL || hit.kind == HIT_ROOM_FLOOR || hit.kind == HIT_TABLE_SIDE)) {
             depositPhoton(hit.pos, hit.normal, flux);
         }
         break;

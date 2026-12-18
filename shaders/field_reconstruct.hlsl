@@ -293,8 +293,9 @@ void main(uint3 dtid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint tid : S
             uint idxB = (flc.x + 1u) + (flc.y + 1u) * 10u + (flc.z + 1u) * 100u;
 
             uint tag0 = gsTag[idxB];
+            uint s0 = tag0 & 63u;
             bool isFrac = ((tag0 & 128u) != 0u);
-            float outVal = gsBufA[idxA]; // Fractured Voronoi shards: 100% razor-sharp cleaved planes!
+            float outVal = gsBufA[idxA];
 
             if (matId == MAT_WATER) {
                 // Full 3rd-pass liquid-mirror smooth on water!
@@ -319,10 +320,42 @@ void main(uint3 dtid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint tid : S
                 // Silky 2nd-pass smooth on snow drifts and pouring molten glass!
                 outVal = gsBufB[idxB];
             } else if (matId == MAT_GEL) {
-                outVal = lerp(gsBufA[idxA], gsBufB[idxB], 0.55);
-            } else if ((matId == MAT_GLASS || matId == MAT_ICE) && !isFrac) {
-                // Smooth optical-grade prism faces on unfractured glass/ice while keeping 60-deg edges razor-sharp!
-                outVal = lerp(gsBufA[idxA], gsBufB[idxB], 0.58);
+                outVal = lerp(gsBufA[idxA], gsBufB[idxB], 0.72);
+            } else if (matId == MAT_GLASS || matId == MAT_ICE) {
+                if (!isFrac) {
+                    // Optical-grade smooth prism faces on intact glass & ice!
+                    outVal = lerp(gsBufA[idxA], gsBufB[idxB], 0.78);
+                } else {
+                    // Shard-aware 2nd-pass polish: mirror-smooth faces inside each broken shard, razor-sharp cleavage cracks between shards!
+                    float acc = 0.0;
+                    bool onSeam = false;
+                    [unroll]
+                    for (int oz = -1; oz <= 1; ++oz) {
+                        float wz = (oz == 0) ? 1.4 : 1.0;
+                        [unroll]
+                        for (int oy = -1; oy <= 1; ++oy) {
+                            float wy = (oy == 0) ? 1.4 : 1.0;
+                            [unroll]
+                            for (int ox = -1; ox <= 1; ++ox) {
+                                float wx = (ox == 0) ? 1.4 : 1.0;
+                                uint nA = uint(int(flc.x + 2u) + ox) + uint(int(flc.y + 2u) + oy) * 12u + uint(int(flc.z + 2u) + oz) * 144u;
+                                uint nT = uint(int(flc.x + 1u) + ox) + uint(int(flc.y + 1u) + oy) * 10u + uint(int(flc.z + 1u) + oz) * 100u;
+                                float dn = gsBufA[nA];
+                                uint tn = gsTag[nT];
+                                uint sn = tn & 63u;
+                                bool fn = ((tn & 128u) != 0u);
+                                if (s0 != 0u && fn && sn != 0u && s0 != sn) {
+                                    dn = 2.8 * FINE_DX;
+                                    if (abs(ox) + abs(oy) + abs(oz) == 1) onSeam = true;
+                                }
+                                acc += (wx * wy * wz) * dn;
+                            }
+                        }
+                    }
+                    // (1.4 + 2)^3 = 3.4^3 = 39.304
+                    outVal = acc * (1.0 / 39.304);
+                    if (onSeam) outVal = max(outVal, 0.14 * FINE_DX);
+                }
             }
 
             gSdfTexOut[uint3(baseF) + flc] = outVal;

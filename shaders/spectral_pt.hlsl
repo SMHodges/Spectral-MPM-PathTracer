@@ -22,6 +22,7 @@ RWTexture2D<float4> gRawDiff : register(u8);
 RWTexture2D<float4> gRawSpec : register(u9);
 RWTexture2D<float4> gGBuf0   : register(u10);
 RWTexture2D<float4> gGBuf1   : register(u11);
+RWTexture2D<float4> gAlbedo  : register(u12);
 
 // -----------------------------------------------------------------------------
 // Spectral, Studio HDRI & Polarization Helpers
@@ -47,8 +48,10 @@ float2 rotateStokes(float2 qu, float3 rd, float3 eRef, float3 eS) {
 
 float4 materialSigmaA(uint matId, float4 lambdas) {
     if (matId == MAT_GLASS) {
-        // Ultra-clear museum optical flint crystal (luminous transparency, subtle crown tint)
-        return float4(0.022, 0.022, 0.022, 0.022) + 0.095 * smoothstep(615.0, 755.0, lambdas);
+        // Luminous museum optical flint crystal (sparkling clarity + rich subtle emerald-flint edge tint)
+        return float4(0.024, 0.024, 0.024, 0.024)
+             + 0.115 * smoothstep(615.0, 755.0, lambdas)
+             + 0.032 * smoothstep(450.0, 390.0, lambdas);
     }
     if (matId == MAT_WATER) {
         // Crystal-clear tropical ocean water (real red absorption >555nm, luminous aquamarine clarity)
@@ -93,13 +96,13 @@ float3 sampleSkyRGB(float3 rd) {
         skyRgb += float3(0.55, 0.78, 1.15) * (keyPanel * 1.35);
     } else {
         // Dark optical laboratory with crisp narrow photographic strip softboxes (deep optical glass contrast!)
-        skyRgb = lerp(float3(0.010, 0.012, 0.018), float3(0.032, 0.046, 0.075), pow(h, 0.72));
-        float softA = smoothstep(0.91, 0.975, dot(rd, normalize(float3(-0.62, 0.65, 0.44))));
-        float softB = smoothstep(0.92, 0.980, dot(rd, normalize(float3( 0.65, 0.62, 0.44))));
-        float rimTop = smoothstep(0.92, 0.985, rd.y);
-        skyRgb += float3(0.85, 0.95, 1.15) * (softA * 1.15)
-                + float3(1.05, 0.95, 0.82) * (softB * 0.95)
-                + float3(0.65, 0.75, 0.92) * (rimTop * 0.65);
+        skyRgb = lerp(float3(0.010, 0.012, 0.018), float3(0.028, 0.040, 0.064), pow(h, 0.72));
+        float softA = smoothstep(0.925, 0.980, dot(rd, normalize(float3(-0.62, 0.65, 0.44))));
+        float softB = smoothstep(0.930, 0.982, dot(rd, normalize(float3( 0.65, 0.62, 0.44))));
+        float rimTop = smoothstep(0.935, 0.988, rd.y);
+        skyRgb += float3(0.72, 0.84, 1.04) * (softA * 0.85)
+                + float3(0.92, 0.84, 0.72) * (softB * 0.72)
+                + float3(0.55, 0.65, 0.82) * (rimTop * 0.48);
     }
 
     float sunCos = dot(rd, normalize(gSunDir.xyz));
@@ -117,37 +120,116 @@ float4 sampleSkySpectrum(float3 rd, float4 lambdas) {
     );
 }
 
+float hash21(float2 p) {
+    uint2 q = uint2(int2(floor(p)) + 4096);
+    uint h = pcgHash(q.x * 1664525u ^ pcgHash(q.y * 1013904223u));
+    return float(h & 0xFFFFu) * (1.0 / 65535.0);
+}
+
+// 4K Procedural PBR Surface Albedo, Roughness & Metallicity (demodulated from SVGF -> native 4K crisp!)
 float3 labSurfaceAlbedo(HitInfo hit, out float roughness, out float metallic) {
     roughness = 0.42;
     metallic = 0.0;
     if (hit.kind == HIT_FLOOR) {
         if (gSceneId == 2) {
-            float2 g = abs(frac(hit.pos.xz * 2.0) - 0.5);
-            float groove = smoothstep(0.472, 0.495, max(g.x, g.y));
-            float grain = 0.95 + 0.10 * sin(hit.pos.x * 19.0 + sin(hit.pos.z * 13.0));
-            roughness = lerp(0.28, 0.65, groove);
-            return lerp(float3(0.48, 0.45, 0.40) * grain, float3(0.20, 0.19, 0.17), groove);
+            // Honed museum travertine tank tiles with natural per-tile stone variation & sharp mortar grooves
+            float2 tile = hit.pos.xz * 2.0;
+            float2 tid  = floor(tile);
+            float2 g    = abs(frac(tile) - 0.5);
+            float groove = smoothstep(0.478, 0.496, max(g.x, g.y));
+            float tVar   = 0.92 + 0.14 * hash21(tid);
+            float vein   = 0.95 + 0.07 * sin(hit.pos.x * 22.0 + sin(hit.pos.z * 14.0) * 1.8)
+                                + 0.04 * cos(hit.pos.x * 57.0 - hit.pos.z * 43.0);
+            roughness = lerp(0.26, 0.68, groove);
+            return lerp(float3(0.48, 0.445, 0.39) * (tVar * vein), float3(0.19, 0.18, 0.16), groove);
         } else if (gSceneId == 1) {
-            float2 g = abs(frac(hit.pos.xz * 1.5) - 0.5);
-            float seam = smoothstep(0.472, 0.495, max(g.x, g.y));
-            float tex = 0.92 + 0.16 * sin(hit.pos.x * 23.0 + cos(hit.pos.z * 17.0));
-            roughness = lerp(0.36, 0.70, seam);
-            return lerp(float3(0.10, 0.105, 0.118) * tex, float3(0.04, 0.04, 0.045), seam);
+            // Split-slate volcanic basalt hearth flagstones with chiseled seams
+            float2 tile = hit.pos.xz * 1.5;
+            float2 tid  = floor(tile);
+            float2 g    = abs(frac(tile) - 0.5);
+            float seam  = smoothstep(0.478, 0.496, max(g.x, g.y));
+            float tVar  = 0.88 + 0.22 * hash21(tid);
+            float grain = 0.92 + 0.10 * sin(hit.pos.x * 34.0 + cos(hit.pos.z * 29.0))
+                               + 0.06 * sin(hit.pos.x * 89.0 - hit.pos.z * 73.0);
+            roughness = lerp(0.32, 0.72, seam);
+            return lerp(float3(0.095, 0.100, 0.114) * (tVar * grain), float3(0.032, 0.034, 0.040), seam);
         } else {
-            bool onRail = (abs(hit.pos.x) > 3.16 && abs(hit.pos.x) < 3.28 && abs(hit.pos.z) < 2.48) ||
-                          (abs(hit.pos.z) > 2.36 && abs(hit.pos.z) < 2.48 && abs(hit.pos.x) < 3.28);
-            if (onRail) {
-                roughness = 0.20;
-                metallic = 0.85;
-                return float3(0.42, 0.45, 0.50);
-            }
+            // Precision Thorlabs anodized optical breadboard + crisp 6cm brushed-stainless perimeter bezel
+            float edgeDist = max(abs(hit.pos.x) - 3.20, abs(hit.pos.z) - 2.40);
+            float onBezel = smoothstep(-0.004, 0.004, edgeDist);
             float2 cell = frac(hit.pos.xz * 4.0) - 0.5;
-            float hole = 1.0 - smoothstep(0.055, 0.095, length(cell));
+            float rHole = length(cell);
+            float bore    = (1.0 - smoothstep(0.048, 0.060, rHole)) * (1.0 - onBezel);
+            float chamfer = smoothstep(0.050, 0.066, rHole) * (1.0 - smoothstep(0.072, 0.096, rHole)) * (1.0 - onBezel);
             float2 grid = abs(frac(hit.pos.xz * 1.0) - 0.5);
-            float lineM = smoothstep(0.486, 0.498, max(grid.x, grid.y));
-            roughness = lerp(0.24, 0.72, max(hole, lineM));
-            return lerp(float3(0.125, 0.135, 0.15), float3(0.045, 0.05, 0.06), max(hole * 0.75, lineM * 0.55));
+            float lineM = smoothstep(0.491, 0.498, max(grid.x, grid.y)) * (1.0 - onBezel);
+            float brush = 0.96 + 0.04 * sin(hit.pos.x * 48.0) + 0.025 * cos(hit.pos.z * 36.0);
+            float3 board = float3(0.112, 0.122, 0.138) * brush;
+            board = lerp(board, float3(0.28, 0.30, 0.34), chamfer * 0.72);
+            board = lerp(board, float3(0.025, 0.028, 0.035), max(bore * 0.90, lineM * 0.65));
+            float3 rail = float3(0.42, 0.45, 0.50) * (0.95 + 0.05 * sin(hit.pos.x * 32.0 + hit.pos.z * 32.0));
+            roughness = lerp(lerp(0.26, 0.18, chamfer), 0.78, max(bore, lineM));
+            roughness = lerp(roughness, 0.24, onBezel);
+            metallic  = lerp(lerp(0.15, 0.65, chamfer), 0.75, onBezel);
+            return lerp(board, rail, onBezel);
         }
+    }
+    if (hit.kind == HIT_TABLE_SIDE) {
+        if (gSceneId == 0) {
+            float groove = smoothstep(0.008, 0.002, abs(hit.pos.y - 0.02)) + smoothstep(0.006, 0.001, abs(hit.pos.y - 0.122));
+            float brush  = 0.94 + 0.08 * sin(hit.pos.y * 280.0);
+            roughness = lerp(0.22, 0.55, saturate(groove));
+            metallic  = 0.86;
+            return lerp(float3(0.45, 0.48, 0.53) * brush, float3(0.08, 0.09, 0.11), saturate(groove) * 0.8);
+        } else if (gSceneId == 1) {
+            float2 uv = (abs(hit.normal.x) > 0.5) ? hit.pos.zy : hit.pos.xy;
+            float2 g = abs(frac(uv * 1.6) - 0.5);
+            float seam = smoothstep(0.478, 0.496, max(g.x, g.y));
+            float grain = 0.92 + 0.10 * sin(uv.x * 38.0 + cos(uv.y * 42.0));
+            roughness = lerp(0.44, 0.74, seam);
+            return lerp(float3(0.082, 0.086, 0.098) * grain, float3(0.03, 0.032, 0.038), seam);
+        } else {
+            float2 uv = (abs(hit.normal.x) > 0.5) ? hit.pos.zy : hit.pos.xy;
+            float reveal = smoothstep(0.014, 0.004, abs(hit.pos.y - 0.06));
+            float2 g = abs(frac(uv * 1.25) - 0.5);
+            float seam = max(reveal, smoothstep(0.484, 0.497, max(g.x, g.y)));
+            float grain = 0.95 + 0.06 * sin(uv.x * 26.0 + sin(uv.y * 19.0));
+            roughness = lerp(0.32, 0.65, seam);
+            return lerp(float3(0.44, 0.41, 0.365) * grain, float3(0.18, 0.17, 0.15), seam * 0.75);
+        }
+    }
+    if (hit.kind == HIT_ROOM_FLOOR) {
+        if (gSceneId == 2) {
+            float2 tile = hit.pos.xz * 0.625;
+            float2 g = abs(frac(tile) - 0.5);
+            float joint = smoothstep(0.488, 0.498, max(g.x, g.y));
+            float tVar  = 0.94 + 0.10 * hash21(floor(tile));
+            roughness = lerp(0.30, 0.66, joint);
+            return lerp(float3(0.38, 0.375, 0.36) * tVar, float3(0.16, 0.155, 0.15), joint);
+        } else if (gSceneId == 1) {
+            float2 tile = hit.pos.xz * 0.75;
+            float2 g = abs(frac(tile) - 0.5);
+            float joint = smoothstep(0.486, 0.498, max(g.x, g.y));
+            float tVar  = 0.88 + 0.20 * hash21(floor(tile));
+            roughness = lerp(0.42, 0.74, joint);
+            return lerp(float3(0.062, 0.066, 0.076) * tVar, float3(0.024, 0.026, 0.032), joint);
+        } else {
+            // Polished architectural concrete studio floor with crisp 1.8m expansion joints
+            float2 tile = hit.pos.xz * 0.55;
+            float2 g = abs(frac(tile) - 0.5);
+            float joint = smoothstep(0.490, 0.498, max(g.x, g.y));
+            float tVar  = 0.92 + 0.14 * hash21(floor(tile));
+            float trowel = 0.94 + 0.08 * sin(hit.pos.x * 7.5 + sin(hit.pos.z * 6.2) * 1.4);
+            roughness = lerp(0.30, 0.68, joint);
+            return lerp(float3(0.092, 0.098, 0.112) * (tVar * trowel), float3(0.032, 0.036, 0.044), joint);
+        }
+    }
+    if (hit.kind == HIT_MIRROR_BACK) {
+        // Bead-blasted CNC black-anodized aluminum mirror housing & table sub-frame with machined ribs
+        float rib = smoothstep(0.84, 0.96, abs(sin(hit.pos.y * 28.0)));
+        roughness = lerp(0.32, 0.46, rib);
+        metallic  = 0.58;
+        return lerp(float3(0.068, 0.074, 0.086), float3(0.038, 0.042, 0.050), rib);
     }
     if (hit.kind == HIT_IMPACTOR) {
         roughness = 0.09;
@@ -173,15 +255,87 @@ float3 labSurfaceAlbedo(HitInfo hit, out float roughness, out float metallic) {
     if (hit.kind == HIT_FRAME) {
         roughness = 0.20;
         metallic = 0.88;
-        float fin = 0.88 + 0.12 * sin(hit.pos.x * 55.0 + hit.pos.y * 55.0);
+        float fin = 0.90 + 0.10 * sin(hit.pos.x * 55.0 + hit.pos.y * 55.0);
         return float3(0.52, 0.56, 0.62) * fin;
     }
     if (hit.kind == HIT_WALL) {
-        roughness = 0.76;
-        if (gSceneId == 1) return float3(0.050, 0.054, 0.064);
-        return (gSceneId == 2) ? float3(0.14, 0.17, 0.22) : float3(0.048, 0.054, 0.068);
+        // Architectural Tadao Ando cast-concrete formwork panels (1.6m x 1.2m reveals + tie-rod holes!)
+        float2 uv = (abs(hit.normal.y) > 0.5) ? hit.pos.xz : ((abs(hit.normal.x) > 0.5) ? hit.pos.zy : hit.pos.xy);
+        float2 pCoord = uv * float2(0.625, 0.8333);
+        float2 pId    = floor(pCoord);
+        float2 pf     = frac(pCoord);
+        float2 pg     = abs(pf - 0.5);
+        float reveal  = smoothstep(0.488, 0.498, max(pg.x, pg.y));
+        float tieL    = 1.0 - smoothstep(0.018, 0.028, length((pf - float2(0.22, 0.50)) * float2(1.6, 1.2)));
+        float tieR    = 1.0 - smoothstep(0.018, 0.028, length((pf - float2(0.78, 0.50)) * float2(1.6, 1.2)));
+        float tie     = max(tieL, tieR) * (abs(hit.normal.y) < 0.5 ? 1.0 : 0.0);
+        float pVar    = 0.92 + 0.15 * hash21(pId);
+        float fine    = 0.96 + 0.05 * sin(uv.x * 19.0 + cos(uv.y * 23.0));
+        roughness = lerp(0.72, 0.88, max(reveal, tie));
+        float3 baseWall = (gSceneId == 2) ? float3(0.54, 0.525, 0.495)
+                        : (gSceneId == 1) ? float3(0.064, 0.068, 0.080)
+                                          : float3(0.072, 0.078, 0.092);
+        return lerp(baseWall * (pVar * fine), baseWall * 0.34, max(reveal * 0.85, tie * 0.78));
     }
     return float3(0.5, 0.5, 0.5);
+}
+
+// Analytic 4K PBR micro-normal perturbation (chamfered M6 holes, stone grout bevels, concrete reveals, brushed steel)
+float3 perturbLabNormal(HitInfo hit) {
+    float3 n = hit.normal;
+    if (hit.kind == HIT_FLOOR) {
+        if (gSceneId == 0) {
+            // Exact circular countersunk bevel slope around every M6 tapped hole + smooth micro-brushed rail
+            if (abs(hit.pos.x) > 3.19 || abs(hit.pos.z) > 2.39) {
+                return n;
+            }
+            float2 cell = frac(hit.pos.xz * 4.0) - 0.5;
+            float r = length(cell);
+            float2 slope = float2(0, 0);
+            if (r > 0.045 && r < 0.098) {
+                float rim = sin(saturate((r - 0.048) / 0.048) * PI);
+                slope = -(cell / max(r, 1e-4)) * (rim * 0.34);
+            }
+            float2 g = frac(hit.pos.xz * 1.0) - 0.5;
+            float gx = (abs(g.x) > 0.488) ? (sign(g.x) * 0.14) : 0.0;
+            float gz = (abs(g.y) > 0.488) ? (sign(g.y) * 0.14) : 0.0;
+            float micro = 0.010 * cos(hit.pos.x * 48.0);
+            return normalize(float3(slope.x + gx + micro, 1.0, slope.y + gz));
+        } else {
+            float freq = (gSceneId == 2) ? 2.0 : 1.5;
+            float2 g = frac(hit.pos.xz * freq) - 0.5;
+            float bx = smoothstep(0.474, 0.494, abs(g.x)) * sign(g.x) * 0.24;
+            float bz = smoothstep(0.474, 0.494, abs(g.y)) * sign(g.y) * 0.24;
+            float microX = 0.024 * cos(hit.pos.x * 36.0 + hit.pos.z * 21.0);
+            float microZ = 0.024 * sin(hit.pos.z * 39.0 - hit.pos.x * 27.0);
+            return normalize(float3(bx + microX, 1.0, bz + microZ));
+        }
+    }
+    if (hit.kind == HIT_ROOM_FLOOR) {
+        float freq = (gSceneId == 2) ? 0.625 : ((gSceneId == 1) ? 0.75 : 0.55);
+        float2 g = frac(hit.pos.xz * freq) - 0.5;
+        float bx = smoothstep(0.486, 0.497, abs(g.x)) * sign(g.x) * 0.20;
+        float bz = smoothstep(0.486, 0.497, abs(g.y)) * sign(g.y) * 0.20;
+        float mX = 0.014 * cos(hit.pos.x * 16.0 + hit.pos.z * 11.0);
+        float mZ = 0.014 * sin(hit.pos.z * 15.0 - hit.pos.x * 13.0);
+        return normalize(float3(bx + mX, 1.0, bz + mZ));
+    }
+    if (hit.kind == HIT_WALL) {
+        float3 t1 = (abs(n.y) > 0.5) ? float3(1, 0, 0) : ((abs(n.x) > 0.5) ? float3(0, 0, 1) : float3(1, 0, 0));
+        float3 t2 = (abs(n.y) > 0.5) ? float3(0, 0, 1) : float3(0, 1, 0);
+        float2 uv = float2(dot(hit.pos, t1), dot(hit.pos, t2));
+        float2 g = frac(uv * float2(0.625, 0.8333)) - 0.5;
+        float b1 = smoothstep(0.486, 0.497, abs(g.x)) * sign(g.x) * 0.22;
+        float b2 = smoothstep(0.486, 0.497, abs(g.y)) * sign(g.y) * 0.22;
+        float grain1 = 0.016 * cos(uv.x * 29.0 + uv.y * 17.0);
+        float grain2 = 0.016 * sin(uv.y * 31.0 - uv.x * 19.0);
+        return normalize(n + t1 * (b1 + grain1) + t2 * (b2 + grain2));
+    }
+    if (hit.kind == HIT_TABLE_SIDE || hit.kind == HIT_MIRROR_BACK) {
+        float ribSlope = 0.06 * cos(hit.pos.y * 28.0);
+        return normalize(n + float3(0.0, ribSlope, 0.0));
+    }
+    return n;
 }
 
 // Lookup CIE XYZ flux + sample hit count in the caustic photon spatial hash grid
@@ -253,19 +407,44 @@ float3 evalFastLabProbeRGB(float3 ro, float3 rd) {
         float tf = (0.14 - ro.y) / rd.y;
         if (tf > 0.01 && tf < 18.0) {
             float3 fp = ro + rd * tf;
-            float2 grid = abs(frac(fp.xz) - 0.5);
-            float lineM = smoothstep(0.47, 0.498, max(grid.x, grid.y));
-            float3 baseAlb = (gSceneId == 2) ? lerp(float3(0.45, 0.42, 0.37), float3(0.19, 0.18, 0.16), lineM)
-                           : (gSceneId == 1) ? lerp(float3(0.10, 0.10, 0.11), float3(0.04, 0.04, 0.05), lineM)
-                                             : lerp(float3(0.13, 0.14, 0.16), float3(0.045, 0.05, 0.06), lineM);
-            return baseAlb * (max(0.1, gSunDir.y) * gSunDir.w * 0.42 + 0.11);
+            bool onTable = (gSceneId == 0) ? (abs(fp.x) < 3.26 && abs(fp.z) < 2.46)
+                         : (gSceneId == 1) ? (abs(fp.x) < 2.86 && abs(fp.z) < 2.26)
+                                           : (abs(fp.x) < 2.74 && abs(fp.z) < 1.64);
+            if (onTable) {
+                float2 grid = abs(frac(fp.xz) - 0.5);
+                float lineM = smoothstep(0.47, 0.498, max(grid.x, grid.y));
+                float3 baseAlb = (gSceneId == 2) ? lerp(float3(0.45, 0.42, 0.37), float3(0.19, 0.18, 0.16), lineM)
+                               : (gSceneId == 1) ? lerp(float3(0.095, 0.10, 0.11), float3(0.035, 0.038, 0.045), lineM)
+                                                 : lerp(float3(0.115, 0.125, 0.14), float3(0.035, 0.04, 0.05), lineM);
+                return baseAlb * (max(0.1, gSunDir.y) * gSunDir.w * 0.40 + 0.10);
+            }
+            float3 roomAlb = (gSceneId == 2) ? float3(0.36, 0.35, 0.34) : float3(0.075, 0.080, 0.092);
+            return roomAlb * (max(0.1, gSunDir.y) * gSunDir.w * 0.30 + 0.08);
         }
     }
-    if (rd.y > 1e-4) {
-        float tl = (4.35 - ro.y) / rd.y;
+    if (rd.y > 1e-4 && gSceneId != 2) {
+        float tl = (4.34 - ro.y) / rd.y;
         if (tl > 0.01 && tl < 16.0) {
             float3 lp = ro + rd * tl;
-            if (abs(lp.x) < 1.8 && abs(lp.z) < 1.2) return float3(3.4, 3.4, 3.5);
+            float sx = smoothstep(2.02, 1.60, abs(lp.x));
+            float sz = smoothstep(1.42, 1.00, abs(lp.z));
+            float softMask = sx * sz;
+            if (softMask > 0.001) {
+                return lerp(sampleSkyRGB(rd), float3(2.15, 2.20, 2.32), softMask);
+            }
+        }
+    }
+    if (gSceneId == 0 && abs(rd.x) > 0.12) {
+        float tx = ((rd.x > 0.0 ? 6.8 : -6.8) - ro.x) / rd.x;
+        if (tx > 0.01 && tx < 18.0) {
+            float3 wp = ro + rd * tx;
+            float sy = smoothstep(1.22, 0.85, abs(wp.y - 2.0));
+            float sz = smoothstep(2.15, 1.65, abs(wp.z - 0.1));
+            float stripM = sy * sz;
+            if (stripM > 0.001) {
+                float3 stripCol = (rd.x < 0.0) ? float3(1.85, 2.15, 2.65) : float3(2.45, 2.10, 1.68);
+                return lerp(sampleSkyRGB(rd), stripCol, stripM);
+            }
         }
     }
     return sampleSkyRGB(rd);
@@ -276,6 +455,20 @@ float evalFastLabProbe(float3 ro, float3 rd, float lambdaNm) {
 }
 
 float shadowVisibility(float3 ro, float3 rd, float maxT, float3 activeMin, float3 activeMax) {
+    // Grounded architectural contact shadow under elevated optical table / stone plinths!
+    if (ro.y < 0.12 && rd.y > 1e-4) {
+        float3 safeRd = select(abs(rd) < 1e-6, float3(1e-6, 1e-6, 1e-6), rd);
+        float3 tMin = (gSceneId == 0) ? float3(-3.26, -0.10, -2.46)
+                    : (gSceneId == 1) ? float3(-2.86, -0.72, -2.26)
+                                      : float3(-2.74, -0.85, -1.64);
+        float3 tMax = (gSceneId == 0) ? float3( 3.26,  0.14,  2.46)
+                    : (gSceneId == 1) ? float3( 2.86,  0.14,  2.26)
+                                      : float3( 2.74,  0.14,  1.64);
+        float st0, st1;
+        if (intersectAABB(ro, 1.0 / safeRd, tMin, tMax, st0, st1) && st0 < maxT) {
+            return 0.0;
+        }
+    }
     float3 impV;
     float4 imp = getSceneImpactor(gSceneId, gSimTime, impV);
     if (imp.w > 0.0) {
@@ -418,7 +611,8 @@ float4 computeReSTIRDirect(uint2 px, float3 wp, float3 n, float4 lambdas, float2
         }
     }
 
-    float finalW = (rPHat > 1e-6 && rM > 0u) ? clamp(rWSum / (rPHat * float(rM)), 0.0, 140.0) : 0.0;
+    float wCap = (rType == 3u) ? 48.0 : 140.0;
+    float finalW = (rPHat > 1e-6 && rM > 0u) ? clamp(rWSum / (rPHat * float(rM)), 0.0, wCap) : 0.0;
     gResCurr[px.y * gWidth + px.x] = uint4((rType << 24) | (rIdx & 0x00FFFFFFu), asuint(finalW), asuint(rPHat), min(rM, 24u));
 
     if (finalW <= 1e-6) return 0.0;
@@ -526,6 +720,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         gRawSpec[px] = float4(sky + toolGlow, 1);
         gGBuf0[px]   = float4(0, 0, 0, 100.0);
         gGBuf1[px]   = float4(0, 0, 0, inMagicLens ? 128.0 : 0.0);
+        gAlbedo[px]  = float4(1, 1, 1, 1);
         return;
     }
 
@@ -567,6 +762,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         }
         gRawDiff[px] = float4(0, 0, 0, 1);
         gRawSpec[px] = float4(nCol, 1);
+        gAlbedo[px]  = float4(1, 1, 1, 1);
         return;
     }
 
@@ -584,17 +780,19 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         }
         gRawDiff[px] = float4(0, 0, 0, 1);
         gRawSpec[px] = float4(dCol, 1);
+        gAlbedo[px]  = float4(1, 1, 1, 1);
         return;
     }
 
     // -------------------------------------------------------------------------
-    // Main Hero-Wavelength Polarized Spectral Path Tracing Loop (up to 7 specular bounces!)
+    // Main Hero-Wavelength Polarized Spectral Path Tracing Loop (up to 6 bounces!)
     // -------------------------------------------------------------------------
     float4 beta = float4(1, 1, 1, 1);
     float4 L_diff = float4(0, 0, 0, 0);
     float4 L_spec = float4(0, 0, 0, 0);
     float3 causticRGB = float3(0, 0, 0);
     float3 dispRGB    = float3(0, 0, 0);
+    float3 primaryAlbedo = float3(1, 1, 1);
 
     float2 stokesQU = polarizerOn ? float2(1.0, 0.0) : float2(0.0, 0.0);
     float3 ePol = normalize(cross(abs(rd.y) < 0.9 ? float3(0,1,0) : float3(1,0,0), rd));
@@ -609,7 +807,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     for (int bounce = 0; bounce < 6; ++bounce) {
         if (dot(beta, float4(1, 1, 1, 1)) < 0.05) break;
         if (bounce > 0) {
-            if (!traceScene(curRo, curRd, 26.0, activeMin, activeMax, gBrickLUT, gCoarseOcc, gSdfTex, gBrickOpt, curHit)) {
+            if (!traceSceneEx(curRo, curRd, 26.0, isSpecChain, activeMin, activeMax, gBrickLUT, gCoarseOcc, gSdfTex, gBrickOpt, curHit)) {
                 float4 skyL = sampleSkySpectrum(curRd, lambdas);
                 if (polarizerOn) skyL *= 0.06;
                 if (isSpecChain) L_spec += beta * skyL;
@@ -619,10 +817,25 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         }
 
         if (curHit.kind == HIT_LIGHT) {
-            float4 em = float4(3.2, 3.2, 3.2, 3.2);
+            float4 em;
+            if (abs(curHit.normal.y) > 0.5) {
+                em = float4(2.8, 2.8, 2.8, 2.8);
+            } else if (abs(curHit.normal.x) > 0.5) {
+                // Softly vignetted architectural frosted studio light diffuser on side walls
+                float vy = smoothstep(0.76, 0.25, abs(curHit.pos.y - 2.10));
+                float vz = smoothstep(1.42, 0.55, abs(curHit.pos.z));
+                float diffFall = 0.52 + 0.48 * (vy * vz);
+                float3 panelCol = (curHit.normal.x > 0.5) ? float3(1.55, 1.85, 2.35) : float3(2.25, 1.88, 1.48);
+                panelCol *= diffFall;
+                em = float4(rgbToSpectrum(panelCol, lambdas.x), rgbToSpectrum(panelCol, lambdas.y),
+                            rgbToSpectrum(panelCol, lambdas.z), rgbToSpectrum(panelCol, lambdas.w));
+            } else {
+                // Sleek rear architectural cove strip behind camera (clean studio highlight in mirror!)
+                em = float4(1.45, 1.45, 1.45, 1.45);
+            }
             if (polarizerOn) em *= 0.10;
             if (isSpecChain) L_spec += beta * em;
-            else             L_diff += beta * em;
+            else             L_diff += min(beta * em, 3.2);
             break;
         }
 
@@ -645,14 +858,15 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             continue;
         }
 
-        if (curHit.kind == HIT_IMPACTOR || curHit.kind == HIT_FRAME || curHit.kind == HIT_GOLD || curHit.kind == HIT_PADDLE) {
+        if (curHit.kind == HIT_IMPACTOR || curHit.kind == HIT_FRAME || curHit.kind == HIT_GOLD || curHit.kind == HIT_PADDLE ||
+            (curHit.kind == HIT_TABLE_SIDE && gSceneId == 0)) {
             float rough, met;
             float3 alb = labSurfaceAlbedo(curHit, rough, met);
             float4 specAlb = float4(
                 rgbToSpectrum(alb, lambdas.x), rgbToSpectrum(alb, lambdas.y),
                 rgbToSpectrum(alb, lambdas.z), rgbToSpectrum(alb, lambdas.w)
             );
-            float3 n = curHit.normal;
+            float3 n = perturbLabNormal(curHit);
             float cosV = clamp(-dot(curRd, n), 0.0, 1.0);
 
             float3 hVec = normalize(normalize(gSunDir.xyz) - curRd);
@@ -730,14 +944,20 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                     causticRGB += lookupCausticsLinearRGB(curHit.pos, n) * (polarizerOn ? 0.04 : 0.45);
                 }
 
-                // Sub-millimeter fine powdery snow sparkle (pinpoint micro-crystals, zero square polka-dots!)
+                // Subtle fine powdery snow micro-relief + pinpoint ice-crystal sparkle
+                float3 sMicro = float3(
+                    sin(curHit.pos.x * 110.0 + curHit.pos.z * 73.0),
+                    cos(curHit.pos.y * 105.0 - curHit.pos.x * 89.0),
+                    sin(curHit.pos.z * 115.0 + curHit.pos.y * 83.0)
+                );
+                n = normalize(n + sMicro * 0.065);
                 if (bounce == 0 && !polarizerOn) {
-                    uint3 cellHash = uint3(floor(curHit.pos * 380.0 + 4096.0));
+                    uint3 cellHash = uint3(floor(curHit.pos * 440.0 + 4096.0));
                     uint hSnow = pcgHash(cellHash.x ^ pcgHash(cellHash.y ^ pcgHash(cellHash.z)));
-                    if ((hSnow & 1023u) < 4u) {
-                        float3 glintN = normalize(n + float3(float((hSnow>>10)&31u)-15.5, float((hSnow>>15)&31u)-15.5, float((hSnow>>20)&31u)-15.5) * 0.015);
-                        float gSpec = pow(max(0.0, dot(glintN, normalize(normalize(gSunDir.xyz) - curRd))), 180.0);
-                        L_spec += beta * sampleSunSpectrum(lambdas) * (gSpec * 0.42);
+                    if ((hSnow & 1023u) < 3u) {
+                        float3 glintN = normalize(n + float3(float((hSnow>>10)&31u)-15.5, float((hSnow>>15)&31u)-15.5, float((hSnow>>20)&31u)-15.5) * 0.014);
+                        float gSpec = pow(max(0.0, dot(glintN, normalize(normalize(gSunDir.xyz) - curRd))), 240.0);
+                        L_spec += beta * sampleSunSpectrum(lambdas) * (gSpec * 0.24);
                     }
                 }
 
@@ -792,11 +1012,11 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                 }
             }
 
-            // Deterministic crystal cleavage facets ONLY on actually fractured glass/ice (intact prism stays Leica-flat!)
-            if ((mId == MAT_GLASS || mId == MAT_ICE) && curHit.damage > 0.45) {
+            // Subtle crystalline fracture micro-facet on damaged glacial ice ONLY (keep optical glass mirror-flat!)
+            if (mId == MAT_ICE && curHit.damage > 0.45) {
                 float3 pF = curHit.pos * 24.0;
                 float3 facet = float3(sin(pF.x + pF.y), cos(pF.y - pF.z), sin(pF.z + pF.x));
-                float amt = (mId == MAT_ICE ? 0.036 : 0.014) * saturate((curHit.damage - 0.45) * 2.0);
+                float amt = 0.030 * saturate((curHit.damage - 0.45) * 2.0);
                 n = normalize(n + facet * amt);
             }
 
@@ -825,16 +1045,16 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                 quenchFilm = lerp(float4(1,1,1,1), 0.70 + 0.65 * evalThinFilmReflectance(cosI, 1.48, ft, lambdas), qMask * 0.75);
             }
 
-            // Crisp specular sun highlight on smooth dielectrics
+            // Razor-sharp pinpoint diamond specular highlight on smooth dielectrics (zero broad white wash!)
             if (!polarizerOn) {
                 float3 sunD = normalize(gSunDir.xyz);
                 float3 hVec = normalize(sunD - curRd);
                 float ndh = max(0.0, dot(n, hVec));
-                float glint = pow(ndh, (mId == MAT_WATER) ? 320.0 : 240.0);
+                float glint = pow(ndh, (mId == MAT_WATER) ? 380.0 : 420.0);
                 if (glint > 1e-4) {
-                    float4 sunGlint = beta * sampleSunSpectrum(lambdas) * (glint * F_pol * 2.4);
+                    float4 sunGlint = min(beta * sampleSunSpectrum(lambdas) * (glint * F_pol * 1.45), 4.5);
                     if (isSpecChain) L_spec += sunGlint;
-                    else             L_diff += min(sunGlint, 3.0);
+                    else             L_diff += min(sunGlint, 2.5);
                 }
             }
 
@@ -898,14 +1118,14 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                 }
             }
 
-            // Subtle internal brittle fracture crack glints (keeps shattered glass crystal-clear instead of white foil!)
-            if (inside.damageInt > 0.04 && (mId == MAT_GLASS || mId == MAT_ICE)) {
-                float crackGlow = saturate(inside.damageInt * 0.85);
+            // Subtle internal ice fracture scatter (keep shattered optical glass jewel-clear!)
+            if (inside.damageInt > 0.05 && (mId == MAT_GLASS || mId == MAT_ICE)) {
+                float crackGlow = saturate(inside.damageInt * 0.75);
                 float4 coolTint = 0.88 + 0.28 * smoothstep(580.0, 440.0, lambdas);
-                float4 crackLight = (sampleSunSpectrum(lambdas) * 0.035 + 0.045) * coolTint * crackGlow;
+                float4 crackLight = (sampleSunSpectrum(lambdas) * 0.025 + 0.032) * coolTint * crackGlow;
                 if (polarizerOn) crackLight *= 0.10;
-                L_spec += beta * crackLight * (mId == MAT_ICE ? 0.24 : 0.065);
-                trans *= (1.0 - crackGlow * 0.06);
+                L_spec += beta * crackLight * (mId == MAT_ICE ? 0.22 : 0.018);
+                trans *= (1.0 - crackGlow * (mId == MAT_ICE ? 0.06 : 0.02));
             }
 
             // Glacial Ice cyan-blue SSS
@@ -997,71 +1217,110 @@ void main(uint3 dtid : SV_DispatchThreadID) {
 
             float3 refrOut = refract(refrIn, -nOut, nMean);
             if (dot(refrOut, refrOut) < 0.01) {
+                float3 tirDir = reflect(refrIn, -nOut);
+                // Cinema dielectric TIR termination: prevents multi-shard flint glass from turning black at max depth!
+                if (bounce >= 2) {
+                    float3 tirRGB = evalFastLabProbeRGB(inside.exitPos, tirDir) * 0.92;
+                    if (polarizerOn) tirRGB *= 0.12;
+                    float4 tirS = float4(rgbToSpectrum(tirRGB, lambdas.x), rgbToSpectrum(tirRGB, lambdas.y),
+                                         rgbToSpectrum(tirRGB, lambdas.z), rgbToSpectrum(tirRGB, lambdas.w));
+                    L_spec += beta * tirS;
+                    break;
+                }
                 curRo = inside.exitPos - nOut * 0.004;
-                curRd = reflect(refrIn, -nOut);
+                curRd = tirDir;
                 continue;
             }
+            float3 exitDir = normalize(refrOut);
+            if (bounce >= 5) {
+                float3 exitRGB = evalFastLabProbeRGB(inside.exitPos + nOut * 0.005, exitDir);
+                if (polarizerOn) exitRGB *= 0.12;
+                float4 exitS = float4(rgbToSpectrum(exitRGB, lambdas.x), rgbToSpectrum(exitRGB, lambdas.y),
+                                      rgbToSpectrum(exitRGB, lambdas.z), rgbToSpectrum(exitRGB, lambdas.w));
+                L_spec += beta * exitS;
+                break;
+            }
             curRo = inside.exitPos + nOut * 0.004;
-            curRd = normalize(refrOut);
+            curRd = exitDir;
             continue;
         }
 
-        // --- DIFFUSE / ROUGH LAB SURFACES ---
+        // --- DIFFUSE / ROUGH LAB SURFACES (4K Albedo Demodulation + Analytic PBR Normal Maps!) ---
         float rough, met;
         float3 alb = labSurfaceAlbedo(curHit, rough, met);
+        float3 diffAlb = alb * (1.0 - met * 0.85);
         float4 albSpec = float4(
             rgbToSpectrum(alb, lambdas.x), rgbToSpectrum(alb, lambdas.y),
             rgbToSpectrum(alb, lambdas.z), rgbToSpectrum(alb, lambdas.w)
         );
+        float4 diffAlbSpec = albSpec * (1.0 - met * 0.85);
 
-        float3 cHit = lookupCausticsLinearRGB(curHit.pos, curHit.normal) * alb;
-        float avgBeta = dot(beta, float4(0.25, 0.25, 0.25, 0.25));
-        causticRGB += cHit * avgBeta * (polarizerOn ? 0.20 : 1.65);
+        float3 nGeom = curHit.normal;
+        float3 nPbr  = (bounce == 0 || isSpecChain) ? perturbLabNormal(curHit) : nGeom;
+
+        if (bounce == 0 || isSpecChain) {
+            float3 cHit = lookupCausticsLinearRGB(curHit.pos, nGeom) * diffAlb;
+            float avgBeta = dot(beta, float4(0.25, 0.25, 0.25, 0.25));
+            causticRGB += cHit * avgBeta * (polarizerOn ? 0.20 : 1.65);
+        }
 
         float4 directL = 0.0;
         if (bounce == 0) {
-            directL = computeReSTIRDirect(px, curHit.pos, curHit.normal, lambdas, prevUV, emissiveCount, activeMin, activeMax, rng);
+            directL = computeReSTIRDirect(px, curHit.pos, nPbr, lambdas, prevUV, emissiveCount, activeMin, activeMax, rng);
         } else {
             float3 lDir; float lDist;
-            directL = evalDirectLightCandidate(0u, 0u, curHit.pos, curHit.normal, lambdas, lDir, lDist, rng);
-            directL *= shadowVisibility(curHit.pos + curHit.normal * 0.008, lDir, lDist, activeMin, activeMax);
+            directL = evalDirectLightCandidate(0u, 0u, curHit.pos, nPbr, lambdas, lDir, lDist, rng);
+            if (isSpecChain || (curHit.kind != HIT_WALL && curHit.kind != HIT_ROOM_FLOOR)) {
+                directL *= shadowVisibility(curHit.pos + nGeom * 0.008, lDir, lDist, activeMin, activeMax);
+            }
             if (emissiveCount > 0u) {
                 uint eIdx = pcgHash(rng++) % emissiveCount;
-                float4 mRad = evalDirectLightCandidate(3u, eIdx, curHit.pos, curHit.normal, lambdas, lDir, lDist, rng);
+                float4 mRad = evalDirectLightCandidate(3u, eIdx, curHit.pos, nPbr, lambdas, lDir, lDist, rng);
                 directL += min(mRad * min(float(emissiveCount), 80.0) * 0.042, 2.2);
             }
         }
 
         if (polarizerOn) directL *= 0.10;
-        if (isSpecChain && bounce > 0) L_spec += beta * albSpec * directL;
-        else                           L_diff += beta * albSpec * directL;
+        if (bounce == 0) {
+            // Demodulate primary albedo: store pure irradiance in L_diff so SVGF never blurs 4K textures!
+            primaryAlbedo = max(diffAlb, float3(0.004, 0.004, 0.004));
+            L_diff += beta * directL;
+        } else if (isSpecChain) {
+            L_spec += beta * diffAlbSpec * directL;
+        } else {
+            L_diff += beta * diffAlbSpec * directL;
+        }
 
         diffBounces++;
         if (diffBounces >= 2) break;
         isSpecChain = false;
 
-        float3 n = curHit.normal;
-        float cosV = clamp(-dot(curRd, n), 0.0, 1.0);
-        float fres = 0.04 + 0.96 * pow(1.0 - cosV, 5.0);
+        float cosV = clamp(-dot(curRd, nPbr), 0.0, 1.0);
+        float f0 = lerp(0.04, 0.72, met);
+        float fres = f0 + (1.0 - f0) * pow(1.0 - cosV, 5.0);
 
-        // Deterministic glossy floor specular highlight (zero 1-spp coin-flip floor static!)
-        if (bounce == 0 && !polarizerOn && rough < 0.45) {
+        // Razor-sharp 4K normal-mapped deterministic specular + studio gloss routed directly into L_spec!
+        if (bounce == 0 && !polarizerOn && rough < 0.62) {
+            float4 specTint = lerp(float4(1, 1, 1, 1), albSpec, met);
             float3 hVec = normalize(normalize(gSunDir.xyz) - curRd);
-            float gPow = lerp(85.0, 16.0, rough);
-            float gSpec = pow(max(0.0, dot(n, hVec)), gPow);
-            L_spec += beta * sampleSunSpectrum(lambdas) * (gSpec * fres * (1.0 - rough) * 0.65);
+            float gPow = lerp(120.0, 22.0, rough);
+            float gSpec = pow(max(0.0, dot(nPbr, hVec)), gPow);
+            L_spec += beta * specTint * sampleSunSpectrum(lambdas) * (gSpec * fres * (1.0 - rough) * 0.72);
 
-            // Subtle smooth glossy reflection of overhead softbox/sky on dark anodized table
-            float3 rEnv = evalFastLabProbeRGB(curHit.pos + n * 0.005, reflect(curRd, n));
+            float3 rEnv = evalFastLabProbeRGB(curHit.pos + nGeom * 0.006, reflect(curRd, nPbr));
             float4 rEnvS = float4(rgbToSpectrum(rEnv, lambdas.x), rgbToSpectrum(rEnv, lambdas.y),
                                   rgbToSpectrum(rEnv, lambdas.z), rgbToSpectrum(rEnv, lambdas.w));
-            L_diff += beta * rEnvS * (fres * (1.0 - rough) * 0.42);
+            L_spec += beta * specTint * rEnvS * (fres * (1.0 - rough) * (0.34 + 0.45 * met));
         }
 
         // Clean diffuse hemisphere bounce routed strictly to SVGF-denoised L_diff!
-        beta *= albSpec * (1.0 - fres * (1.0 - rough) * 0.5);
-        curRd = sampleCosineHemisphere(n, rng);
-        curRo = curHit.pos + n * 0.006;
+        if (bounce == 0) {
+            beta *= (1.0 - fres * (1.0 - rough) * 0.5);
+        } else {
+            beta *= diffAlbSpec * (1.0 - fres * (1.0 - rough) * 0.5);
+        }
+        curRd = sampleCosineHemisphere(nGeom, rng);
+        curRo = curHit.pos + nGeom * 0.008;
     }
 
     float3 rgbDiff = heroSpectralToRGB(L_diff, lambdas);
@@ -1070,10 +1329,12 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     if (gDebugView == VIEW_CAUSTICS) {
         rgbDiff = float3(0, 0, 0);
         rgbSpec = causticRGB * 2.0;
+        primaryAlbedo = float3(1, 1, 1);
     } else if (gDebugView == VIEW_GI_SSS) {
         rgbSpec = float3(0, 0, 0);
     }
 
     gRawDiff[px] = float4(min(rgbDiff, 16.0), 1.0);
     gRawSpec[px] = float4(min(rgbSpec, 32.0), 1.0);
+    gAlbedo[px]  = float4(primaryAlbedo, 1.0);
 }

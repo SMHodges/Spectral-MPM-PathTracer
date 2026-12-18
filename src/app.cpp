@@ -221,6 +221,7 @@ void App::createResolutionTargets() {
 
     m_texRawDiff    = m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "raw_diff"});
     m_texRawSpec    = m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "raw_spec"});
+    m_texAlbedo     = m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "albedo_4k"});
     m_texGBuf0[0]   = m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "gbuf0_a"});
     m_texGBuf0[1]   = m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "gbuf0_b"});
     m_texGBuf1      = m_gpu->createTexture({m_width, m_height, 1, 1, TextureFormat::RGBA16F, "gbuf1"});
@@ -257,6 +258,7 @@ void App::destroyResolutionTargets() {
     dt(m_texHistDiff[1]); dt(m_texHistDiff[0]);
     dt(m_texGBuf1);
     dt(m_texGBuf0[1]); dt(m_texGBuf0[0]);
+    dt(m_texAlbedo);
     dt(m_texRawSpec); dt(m_texRawDiff);
     db(m_resBuf[1]); db(m_resBuf[0]);
 }
@@ -962,6 +964,7 @@ void App::recordPathTraceAndDenoise() {
         b.uavTex2D[1] = {m_texRawSpec, 0};
         b.uavTex2D[2] = {m_texGBuf0[cur], 0};
         b.uavTex2D[3] = {m_texGBuf1, 0};
+        b.uavTex2D[4] = {m_texAlbedo, 0};
         m_gpu->cmdBind(b);
         m_gpu->cmdDispatch(gx, gy, 1);
     }
@@ -1042,24 +1045,25 @@ void App::recordPathTraceAndDenoise() {
         m_gpu->cmdDispatch(gx, gy, 1);
         m_gpu->cmdBarrier();
     };
-    runAtrous(1, 1, m_texHistDiff[cur], m_texHistSpec[cur], m_texAtrousDiff, m_texAtrousSpec);
+    runAtrous(1, 0, m_texHistDiff[cur], m_texHistSpec[cur], m_texAtrousDiff, m_texAtrousSpec);
     runAtrous(3, 0, m_texAtrousDiff,    m_texAtrousSpec,    m_texHistDiff[cur], m_texHistSpec[cur]);
     runAtrous(6, 0, m_texHistDiff[cur], m_texHistSpec[cur], m_texAtrousDiff, m_texAtrousSpec);
     m_gpu->cmdTimestampEnd(PASS_DENOISE);
 
-    // 4. HDR Spectral Bloom + Volumetric Composite + ACES + Magic-Lens + 4K HUD
+    // 4. HDR Spectral Bloom + Volumetric Composite + ACES + CAS + Magic-Lens + 4K HUD
     m_gpu->cmdTimestampBegin(PASS_POST);
     m_gpu->cmdBindPipeline(m_pipeBloom);
     uint32_t bw = std::max(16u, m_width / 2);
     uint32_t bh = std::max(16u, m_height / 2);
 
-    pc.u0 = 0; pc.u1 = bw; pc.u2 = bh; pc.f0 = 1.65f;
+    pc.u0 = 0; pc.u1 = bw; pc.u2 = bh; pc.f0 = 3.40f;
     m_gpu->cmdPushConstants(&pc, sizeof(pc));
     {
         ComputeBindings b{};
         b.cbv[0] = m_frameUbo;
         b.srvTex2D[0] = {m_texAtrousDiff, 0};
         b.srvTex2D[1] = {m_texAtrousSpec, 0};
+        b.srvTex2D[2] = {m_texAlbedo, 0};
         b.uavTex2D[0] = {m_texBloom, 0};
         m_gpu->cmdBind(b);
         m_gpu->cmdDispatch(divUp(bw, 8), divUp(bh, 8), 1);
@@ -1102,6 +1106,7 @@ void App::recordPathTraceAndDenoise() {
         b.srvTex2D[1] = {m_texAtrousSpec, 0};
         b.srvTex2D[2] = {m_texBloom, 0};
         b.srvTex2D[3] = {m_texVolScatter, 0};
+        b.srvTex2D[4] = {m_texAlbedo, 0};
         b.uavTex2D[0] = {m_presentTex, 0};
         m_gpu->cmdBind(b);
         m_gpu->cmdDispatch(gx, gy, 1);
@@ -1326,6 +1331,10 @@ int App::runCapture() {
     captureView("scene1_caustics",    VIEW_CAUSTICS, POL_OFF, false, 16);
     captureView("scene1_bricks_sdf",  VIEW_BRICKS_SDF, POL_OFF, false, 4);
     captureView("scene1_physics_diag",VIEW_PHYSICS_DIAG, POL_OFF, false, 4);
+
+    // High orbited side-top angle verifying 360-deg room architecture, 3D optical table & sharp 4K clarity
+    m_cam.setLookAt({-3.15f, 3.25f, 3.35f}, {0.10f, 0.45f, -0.35f});
+    captureView("scene1_orbited",     VIEW_FINAL, POL_OFF, true, 8);
 
     // Scene 2: Molten Glass & Ice Foundry (live pouring crucible + steam + embers + obsidian!)
     resetScene(SCENE_MOLTEN_ICE);

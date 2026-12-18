@@ -33,24 +33,18 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     }
 
     int stepSize = int(max(gPush.u0, 1u));
-    bool doSpec  = (gPush.u1 != 0u);
 
     float3 n0 = gb0.xyz;
     float  d0 = gb0.w;
     float  id0 = gGBuf1[px].w;
     float  l0 = lum(cDiff.rgb);
-    float  lSpec0 = lum(cSpec.rgb);
     float  var0 = cSpec.w;
-    float  darkBoost = (l0 < 0.15) ? 0.26 : 0.14;
-    float  sigmaL = max(sqrt(max(var0, 1e-4)) * 3.0, darkBoost);
+    float  sigmaL = max(sqrt(max(var0, 1e-4)) * 3.0, 0.22);
 
     static const float kW[3] = { 1.0, 0.6667, 0.25 };
 
     float3 sumDiff = cDiff.rgb;
     float  wDiffSum = 1.0;
-
-    float3 sumSpec = cSpec.rgb;
-    float  wSpecSum = 1.0;
 
     [unroll]
     for (int dy = -2; dy <= 2; ++dy) {
@@ -63,11 +57,11 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             float4 qGb0 = gGBuf0[q];
             if (qGb0.w > 90.0) continue;
 
-            // Normal, depth, and material edge-stopping weights
+            // Normal, depth, and material edge-stopping weights (filters pure demodulated irradiance ONLY!)
             float wNorm = pow(max(0.0, dot(n0, qGb0.xyz)), 48.0);
             float dz = abs(d0 - qGb0.w) / max(d0 * 0.04 * float(stepSize), 0.02);
             float wDepth = exp(-dz * dz);
-            float wMat = (abs(id0 - gGBuf1[q].w) < 0.5) ? 1.0 : 0.05;
+            float wMat = (abs(id0 - gGBuf1[q].w) < 0.5) ? 1.0 : 0.04;
 
             float kw = kW[abs(dx)] * kW[abs(dy)] * wNorm * wDepth * wMat;
             if (kw < 1e-5) continue;
@@ -77,22 +71,10 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             float wd = kw * exp(-dl);
             sumDiff += qDiff * wd;
             wDiffSum += wd;
-
-            // Tight edge-preserving filter on Spec (step 1) to smooth hero-wavelength chromatic noise on glass/gel
-            // while keeping rainbow caustics & sharp silhouettes crystal-crisp!
-            if (doSpec && abs(dx) <= 1 && abs(dy) <= 1) {
-                float3 qSpec = gInSpec[q].rgb;
-                uint uid = uint(round(id0)) & 127u;
-                bool isRefrGlass = (uid == 8u || uid == 12u);
-                float lumTol = isRefrGlass ? 0.65 : 0.20;
-                float dls = abs(lSpec0 - lum(qSpec)) / max(lumTol * (lSpec0 + 0.18), 0.05);
-                float ws = kw * exp(-dls * (isRefrGlass ? 1.2 : 2.5)) * (isRefrGlass ? 0.85 : 0.45);
-                sumSpec += qSpec * ws;
-                wSpecSum += ws;
-            }
         }
     }
 
+    // Spec passes through untouched at native 4K -> zero spatial blur on crystals, reflections & caustics!
     gOutDiff[px] = float4(sumDiff / wDiffSum, cDiff.w);
-    gOutSpec[px] = float4(doSpec ? (sumSpec / wSpecSum) : cSpec.rgb, var0 * 0.65);
+    gOutSpec[px] = float4(cSpec.rgb, var0 * 0.65);
 }

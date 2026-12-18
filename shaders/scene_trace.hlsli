@@ -17,8 +17,11 @@ static const uint HIT_LIGHT    = 7;
 static const uint HIT_FRAME    = 8;
 static const uint HIT_EMITTER  = 9;  // Scene 1 collimator lens / AR optic
 static const uint HIT_CRUCIBLE = 10; // Scene 2 pouring graphite crucible
-static const uint HIT_PADDLE   = 11; // Scene 3 oscillating acrylic wave paddle
-static const uint HIT_GOLD     = 12; // Scene 3 polished gold parabolic caustic reflector
+static const uint HIT_PADDLE     = 11; // Scene 3 oscillating acrylic wave paddle
+static const uint HIT_GOLD       = 12; // Scene 3 polished gold parabolic caustic reflector
+static const uint HIT_TABLE_SIDE = 13; // 3D optical table brushed skirt / basalt & travertine plinth sides
+static const uint HIT_ROOM_FLOOR = 14; // 360-deg architectural studio / foundry / gallery room floor
+static const uint HIT_MIRROR_BACK= 15; // 3D machined black-anodized optical mirror housing & table frame
 
 struct HitInfo {
     float  t;
@@ -364,120 +367,202 @@ InteriorIntegral marchMPMInterior(float3 ro, float3 rd, float maxDist,
     return res;
 }
 
-// Museum-grade procedural optical lab / foundry / wave-tank geometry (zero external assets!)
-void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
-    // 1. Floor (optical breadboard / basalt hearth / travertine tank bed)
-    if (rd.y < -1e-5) {
-        float tf = (0.14 - ro.y) / rd.y;
-        if (tf > 0.001 && tf < hit.t) {
-            float3 fp = ro + rd * tf;
-            if (abs(fp.x) < 16.0 && abs(fp.z) < 16.0) {
-                hit.t = tf;
-                hit.kind = HIT_FLOOR;
-                hit.pos = fp;
-                hit.normal = float3(0, 1, 0);
+// Analytic solid AABB hit returning outward face normal (for 3D architectural tables, plinths & fixtures)
+bool intersectSolidBox(float3 ro, float3 invRd, float3 bMin, float3 bMax,
+                       inout float bestT, out float3 outPos, out float3 outN) {
+    outPos = 0; outN = float3(0, 1, 0);
+    float t0, t1;
+    if (!intersectAABB(ro, invRd, bMin, bMax, t0, t1)) return false;
+    float t = (t0 > 0.001) ? t0 : t1;
+    if (t <= 0.001 || t >= bestT) return false;
+    float3 p = ro + (1.0 / invRd) * t;
+    float3 c = 0.5 * (bMin + bMax);
+    float3 e = max(0.5 * (bMax - bMin), 1e-4);
+    float3 d = (p - c) / e;
+    float3 ad = abs(d);
+    float3 n = float3(0, 1, 0);
+    if (ad.x >= ad.y && ad.x >= ad.z)      n = float3(sign(d.x), 0, 0);
+    else if (ad.y >= ad.x && ad.y >= ad.z) n = float3(0, sign(d.y), 0);
+    else                                   n = float3(0, 0, sign(d.z));
+    bestT = t;
+    outPos = p;
+    outN = n;
+    return true;
+}
+
+// Museum-grade 360-degree 3D procedural optical lab / foundry / wave-tank architecture (zero external assets!)
+void traceLabGeometry(float3 ro, float3 rd, float tMax, bool fullDetail, inout HitInfo hit) {
+    float3 safeRd = select(abs(rd) < 1e-6, select(rd >= 0.0, float3(1e-6,1e-6,1e-6), float3(-1e-6,-1e-6,-1e-6)), rd);
+    float3 invRd = 1.0 / safeRd;
+
+    // 1. Real 3D Elevated Optical Table / Carved Basalt Hearth / Travertine Aquarium Plinth (top surface at y = 0.14)
+    {
+        float3 tMin, tMaxB;
+        if (gSceneId == 0) {
+            tMin = float3(-3.26, -0.10, -2.46);
+            tMaxB = float3( 3.26,  0.14,  2.46);
+        } else if (gSceneId == 1) {
+            tMin = float3(-2.86, -0.72, -2.26);
+            tMaxB = float3( 2.86,  0.14,  2.26);
+        } else {
+            tMin = float3(-2.74, -0.85, -1.64);
+            tMaxB = float3( 2.74,  0.14,  1.64);
+        }
+
+        float bestT = hit.t;
+        float3 bp, bn;
+        if (intersectSolidBox(ro, invRd, tMin, tMaxB, bestT, bp, bn)) {
+            hit.t = bestT;
+            hit.pos = ro + rd * bestT;
+            hit.normal = bn;
+            hit.kind = (bn.y > 0.5) ? HIT_FLOOR : HIT_TABLE_SIDE;
+        }
+
+        // Scene 1: Recessed steel under-chassis + 4 pneumatic steel isolation legs (AABB early-out skips 95% of rays!)
+        if (gSceneId == 0 && fullDetail && (ro.y < 0.0 || rd.y < -0.01)) {
+            float u0, u1;
+            if (intersectAABB(ro, invRd, float3(-2.92, -0.85, -2.12), float3(2.92, -0.09, 2.12), u0, u1) && u0 < hit.t) {
+                bestT = hit.t;
+                if (intersectSolidBox(ro, invRd, float3(-2.90, -0.22, -2.10), float3(2.90, -0.10, 2.10), bestT, bp, bn)) {
+                    hit.t = bestT; hit.pos = ro + rd * bestT; hit.normal = bn; hit.kind = HIT_MIRROR_BACK;
+                }
+                static const float2 legXZ[4] = {
+                    float2(-2.62, -1.82), float2(2.62, -1.82),
+                    float2(-2.62,  1.82), float2(2.62,  1.82)
+                };
+                [unroll]
+                for (int li = 0; li < 4; ++li) {
+                    float3 lBase = float3(legXZ[li].x, -0.85, legXZ[li].y);
+                    float3 lN; float lU;
+                    bestT = hit.t;
+                    if (intersectCappedCylinder(ro, rd, lBase, float3(0,1,0), 0.75, 0.145, bestT, lN, lU)) {
+                        hit.t = bestT; hit.pos = ro + rd * bestT; hit.normal = lN;
+                        hit.kind = (lU < 0.08 || lU > 0.68) ? HIT_MIRROR_BACK : HIT_FRAME;
+                    }
+                }
+            }
+        } else if (gSceneId == 1 && fullDetail && (ro.y < -0.55 || rd.y < -0.02)) {
+            // Scene 2: Stepped dark basalt foundation plinth
+            bestT = hit.t;
+            if (intersectSolidBox(ro, invRd, float3(-3.08, -0.85, -2.48), float3(3.08, -0.72, 2.48), bestT, bp, bn)) {
+                hit.t = bestT; hit.pos = ro + rd * bestT; hit.normal = bn; hit.kind = HIT_TABLE_SIDE;
             }
         }
     }
 
-    // 2. Overhead studio softbox emitter
-    if (rd.y > 1e-5) {
-        float tl = (4.35 - ro.y) / rd.y;
-        if (tl > 0.001 && tl < hit.t) {
-            float3 lp = ro + rd * tl;
-            if (abs(lp.x) < 1.8 && abs(lp.z) < 1.2) {
-                hit.t = tl;
-                hit.kind = HIT_LIGHT;
-                hit.pos = lp;
-                hit.normal = float3(0, -1, 0);
-            }
+    // 2. Overhead 3D Suspended Studio Softbox Fixture (Scenes 1 & 2)
+    if (gSceneId != 2 && rd.y > 0.01) {
+        float bestT = hit.t;
+        float3 lp, ln;
+        if (intersectSolidBox(ro, invRd, float3(-1.86, 4.34, -1.26), float3(1.86, 4.50, 1.26), bestT, lp, ln)) {
+            hit.t = bestT;
+            hit.pos = ro + rd * bestT;
+            hit.normal = ln;
+            hit.kind = (ln.y < -0.5) ? HIT_LIGHT : HIT_MIRROR_BACK;
         }
     }
 
-    // 3. Scene 1: Gimbal-mounted optical mirror + Thorlabs mounting posts + Laser Collimator emitter housing
-    if (gSceneId == 0) {
-        float3 mCenter = float3(-0.08, 1.32, -2.12);
-        float3 mNorm   = normalize(float3(0.18, -0.05, 0.98));
-        float3 mRight  = normalize(cross(float3(0,1,0), mNorm));
-        float3 mUp     = cross(mNorm, mRight);
+    // 3. Scene 1: Solid 3D Machined Optical Mirror Assembly + Pedestal Clamps + Laser Collimator Housing
+    if (gSceneId == 0 && fullDetail) {
+        float m0, m1;
+        if (intersectAABB(ro, invRd, float3(-1.90, 0.14, -2.62), float3(1.75, 2.55, -1.68), m0, m1) && m0 < hit.t) {
+            float3 mCenter = float3(-0.08, 1.32, -2.12);
+            float3 mNorm   = normalize(float3(0.18, -0.05, 0.98));
+            float3 mRight  = normalize(cross(float3(0,1,0), mNorm));
+            float3 mUp     = cross(mNorm, mRight);
 
-        float denom = dot(rd, mNorm);
-        if (abs(denom) > 1e-5) {
-            float tm = dot(mCenter - ro, mNorm) / denom;
-            if (tm > 0.001 && tm < hit.t) {
-                float3 mp = ro + rd * tm;
-                float3 rel = mp - mCenter;
-                float u = dot(rel, mRight);
-                float v = dot(rel, mUp);
-                if (abs(u) < 1.72 && abs(v) < 1.18) {
+            float3 mBoxC = mCenter - mNorm * 0.042;
+            float3 mHalf = float3(1.72, 1.18, 0.042);
+            float3 relO = ro - mBoxC;
+            float3 lo = float3(dot(relO, mRight), dot(relO, mUp), dot(relO, mNorm));
+            float3 ld = float3(dot(rd, mRight),   dot(rd, mUp),   dot(rd, mNorm));
+            float3 safeLd = select(abs(ld) < 1e-6, select(ld >= 0.0, float3(1e-6,1e-6,1e-6), float3(-1e-6,-1e-6,-1e-6)), ld);
+            float mt0, mt1;
+            if (intersectAABB(lo, 1.0 / safeLd, -mHalf, mHalf, mt0, mt1)) {
+                float tm = (mt0 > 0.001) ? mt0 : mt1;
+                if (tm > 0.001 && tm < hit.t) {
+                    float3 lp = lo + ld * tm;
+                    float3 ad = abs(lp / mHalf);
+                    float3 localN = float3(0, 0, 1);
+                    if (ad.x >= ad.y && ad.x >= ad.z)      localN = float3(sign(lp.x), 0, 0);
+                    else if (ad.y >= ad.x && ad.y >= ad.z) localN = float3(0, sign(lp.y), 0);
+                    else                                   localN = float3(0, 0, sign(lp.z));
+
                     hit.t = tm;
-                    hit.kind = (abs(u) > 1.62 || abs(v) > 1.08) ? HIT_FRAME : HIT_MIRROR;
-                    hit.pos = mp;
-                    hit.normal = (denom < 0.0) ? mNorm : -mNorm;
+                    hit.pos = ro + rd * tm;
+                    hit.normal = normalize(mRight * localN.x + mUp * localN.y + mNorm * localN.z);
+                    if (localN.z > 0.5) {
+                        hit.kind = (abs(lp.x) > 1.62 || abs(lp.y) > 1.08) ? HIT_FRAME : HIT_MIRROR;
+                    } else {
+                        hit.kind = HIT_MIRROR_BACK;
+                    }
+                }
+            }
+
+            // Two brushed-steel pedestal clamps supporting the mirror chassis cleanly onto the breadboard
+            [unroll]
+            for (int pIdx = 0; pIdx < 2; ++pIdx) {
+                float sgn = (pIdx == 0) ? -1.48 : 1.48;
+                float3 postBase = mCenter + mRight * sgn - mNorm * 0.055;
+                postBase.y = 0.14;
+                float3 pN; float pU;
+                float bestT = hit.t;
+                if (intersectCappedCylinder(ro, rd, postBase, float3(0,1,0), 0.10, 0.11, bestT, pN, pU)) {
+                    hit.t = bestT; hit.kind = HIT_FRAME; hit.pos = ro + rd * bestT; hit.normal = pN;
+                }
+                if (intersectCappedCylinder(ro, rd, postBase, float3(0,1,0), 0.42, 0.048, bestT, pN, pU)) {
+                    hit.t = bestT; hit.kind = HIT_FRAME; hit.pos = ro + rd * bestT; hit.normal = pN;
                 }
             }
         }
 
-        // Two brushed-steel pedestal clamps supporting the bottom outer edges behind the mirror frame
-        [unroll]
-        for (int pIdx = 0; pIdx < 2; ++pIdx) {
-            float sgn = (pIdx == 0) ? -1.52 : 1.52;
-            float3 postBase = mCenter + mRight * sgn - mNorm * 0.08;
-            postBase.y = 0.14;
-            float3 pN; float pU;
+        // Precision Xenon / Laser Collimator Emitter Housing (guarded by tight bounding AABB!)
+        float c0, c1;
+        if (intersectAABB(ro, invRd, float3(1.95, 0.14, 0.65), float3(2.95, 2.05, 1.55), c0, c1) && c0 < hit.t) {
+            float3 colAxis = normalize(gSpotDir.xyz);
+            float3 colBack = gSpotPos.xyz - colAxis * 0.44;
+            float3 cN; float cU;
             float bestT = hit.t;
-            if (intersectCappedCylinder(ro, rd, postBase, float3(0,1,0), 0.12, 0.11, bestT, pN, pU)) {
-                hit.t = bestT; hit.kind = HIT_FRAME; hit.pos = ro + rd * bestT; hit.normal = pN;
+            if (intersectCappedCylinder(ro, rd, colBack, colAxis, 0.44, 0.135, bestT, cN, cU)) {
+                hit.t = bestT;
+                hit.pos = ro + rd * bestT;
+                hit.normal = cN;
+                hit.kind = (cU > 0.432) ? HIT_EMITTER : HIT_FRAME;
             }
-            if (intersectCappedCylinder(ro, rd, postBase, float3(0,1,0), 0.34, 0.048, bestT, pN, pU)) {
-                hit.t = bestT; hit.kind = HIT_FRAME; hit.pos = ro + rd * bestT; hit.normal = pN;
+            float3 standBase = float3(colBack.x, 0.14, colBack.z);
+            float standH = max(0.2, colBack.y - 0.14);
+            if (intersectCappedCylinder(ro, rd, standBase, float3(0,1,0), standH, 0.036, bestT, cN, cU)) {
+                hit.t = bestT; hit.kind = HIT_FRAME; hit.pos = ro + rd * bestT; hit.normal = cN;
             }
-        }
-
-        // Precision Xenon / Laser Collimator Emitter Housing aimed into the glass prism!
-        float3 colAxis = normalize(gSpotDir.xyz);
-        float3 colBack = gSpotPos.xyz - colAxis * 0.44;
-        float3 cN; float cU;
-        float bestT = hit.t;
-        if (intersectCappedCylinder(ro, rd, colBack, colAxis, 0.44, 0.135, bestT, cN, cU)) {
-            hit.t = bestT;
-            hit.pos = ro + rd * bestT;
-            hit.normal = cN;
-            // Front circular aperture lens glows bright spectral white; anodized body gets metallic cooling ribs
-            hit.kind = (cU > 0.432) ? HIT_EMITTER : HIT_FRAME;
-        }
-        // Vertical stand post holding collimator housing to optical table
-        float3 standBase = float3(colBack.x, 0.14, colBack.z);
-        float standH = max(0.2, colBack.y - 0.14);
-        if (intersectCappedCylinder(ro, rd, standBase, float3(0,1,0), standH, 0.036, bestT, cN, cU)) {
-            hit.t = bestT; hit.kind = HIT_FRAME; hit.pos = ro + rd * bestT; hit.normal = cN;
-        }
-        if (intersectCappedCylinder(ro, rd, standBase, float3(0,1,0), 0.06, 0.14, bestT, cN, cU)) {
-            hit.t = bestT; hit.kind = HIT_FRAME; hit.pos = ro + rd * bestT; hit.normal = cN;
+            if (intersectCappedCylinder(ro, rd, standBase, float3(0,1,0), 0.06, 0.14, bestT, cN, cU)) {
+                hit.t = bestT; hit.kind = HIT_FRAME; hit.pos = ro + rd * bestT; hit.normal = cN;
+            }
         }
     }
 
     // 4. Scene 1: Moving brushed tungsten-brass heavy impactor sphere
-    float3 impV;
-    float4 imp = getSceneImpactor(gSceneId, gSimTime, impV);
-    if (imp.w > 0.0) {
-        float3 oc = ro - imp.xyz;
-        float b = dot(oc, rd);
-        float c = dot(oc, oc) - imp.w * imp.w;
-        float disc = b * b - c;
-        if (disc > 0.0) {
-            float ts = -b - sqrt(disc);
-            if (ts > 0.001 && ts < hit.t) {
-                hit.t = ts;
-                hit.kind = HIT_IMPACTOR;
-                hit.pos = ro + rd * ts;
-                hit.normal = normalize(hit.pos - imp.xyz);
+    if (fullDetail) {
+        float3 impV;
+        float4 imp = getSceneImpactor(gSceneId, gSimTime, impV);
+        if (imp.w > 0.0) {
+            float3 oc = ro - imp.xyz;
+            float b = dot(oc, rd);
+            float c = dot(oc, oc) - imp.w * imp.w;
+            float disc = b * b - c;
+            if (disc > 0.0) {
+                float ts = -b - sqrt(disc);
+                if (ts > 0.001 && ts < hit.t) {
+                    hit.t = ts;
+                    hit.kind = HIT_IMPACTOR;
+                    hit.pos = ro + rd * ts;
+                    hit.normal = normalize(hit.pos - imp.xyz);
+                }
             }
         }
     }
 
-    // 5. Scene 2: Suspended tilted graphite/ceramic foundry pouring crucible!
-    if (gSceneId == 1) {
+    // 5. Scene 2: Suspended tilted graphite/ceramic foundry pouring crucible + overhead steel gantry beam
+    if (gSceneId == 1 && fullDetail) {
         float3 cBase = float3(0.42, 2.38, 0.0);
         float3 cAxis = normalize(float3(-0.62, -0.78, 0.0));
         float3 cN; float cU;
@@ -486,21 +571,21 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
             hit.t = bestT;
             hit.pos = ro + rd * bestT;
             hit.normal = cN;
-            // Inner glowing molten mouth at pouring lip (cU > 0.61)
             hit.kind = HIT_CRUCIBLE;
             hit.temp = (cU > 0.61) ? 1680.0 : 420.0;
         }
-        // Forged iron bail/support rod suspending crucible overhead
         float3 rodBase = float3(0.42, 2.52, 0.0);
-        if (intersectCappedCylinder(ro, rd, rodBase, float3(0,1,0), 1.90, 0.032, bestT, cN, cU)) {
+        if (intersectCappedCylinder(ro, rd, rodBase, float3(0,1,0), 1.85, 0.032, bestT, cN, cU)) {
             hit.t = bestT; hit.kind = HIT_FRAME; hit.pos = ro + rd * bestT; hit.normal = cN;
+        }
+        float3 gp, gn;
+        if (rd.y > 0.01 && intersectSolidBox(ro, invRd, float3(-6.2, 4.22, -0.15), float3(6.2, 4.46, 0.15), bestT, gp, gn)) {
+            hit.t = bestT; hit.pos = ro + rd * bestT; hit.normal = gn; hit.kind = HIT_MIRROR_BACK;
         }
     }
 
-    // 6. Scene 3: Wave Tank brushed aluminum frame, glass aquarium rim, oscillating wave paddle & gold reflector!
-    if (gSceneId == 2) {
-        float3 safeRd = select(abs(rd) < 1e-6, float3(1e-6,1e-6,1e-6), rd);
-        float3 invRd = 1.0 / safeRd;
+    // 6. Scene 3: Wave Tank brushed titanium frame, oscillating actuator bar & gold reflector
+    if (gSceneId == 2 && fullDetail) {
         float t0, t1;
         float3 wMin = float3(-2.70, 0.14, -1.60);
         float3 wMax = float3( 2.70, 2.00,  1.60);
@@ -512,7 +597,7 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
                 if (tw <= 0.002 || tw >= hit.t) continue;
                 float3 wp = ro + rd * tw;
                 if (wp.y > 1.98 || wp.y < 0.15) continue;
-                bool isPost = (abs(abs(wp.x) - 2.70) < 0.045 && abs(abs(wp.z) - 1.60) < 0.045) || (wp.y > 1.94);
+                bool isPost = (abs(abs(wp.x) - 2.70) < 0.048 && abs(abs(wp.z) - 1.60) < 0.048) || (wp.y > 1.94);
                 if (isPost) {
                     hit.t = tw;
                     hit.kind = HIT_FRAME;
@@ -525,7 +610,6 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
             }
         }
 
-        // Low-profile submerged brushed-stainless wave-maker actuator bar on left floor of tank
         float padX, padVx;
         getWavePaddle(gSimTime, padX, padVx);
         float3 pMin = float3(padX - 0.040, 0.16, -1.50);
@@ -566,7 +650,6 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
                         float3 gp = ro + rd * tg;
                         if (gp.y >= 0.14 && gp.y <= 0.62) {
                             float2 rel = normalize(gp.xz - gCenter.xz);
-                            // Back arc facing forward-left toward sun & camera (smooth concave mirror!)
                             if (rel.y < -0.18 && rel.x > -0.55) {
                                 hit.t = tg;
                                 hit.kind = HIT_GOLD;
@@ -581,44 +664,104 @@ void traceLabGeometry(float3 ro, float3 rd, float tMax, inout HitInfo hit) {
         }
     }
 
-    // 7. Full seamless studio rear & side backdrop walls (plus enclosed rear lab wall behind camera in Scene 1 for clean mirror reflections!)
-    if (rd.z < -1e-5) {
-        float tz = (-3.75 - ro.z) / rd.z;
-        if (tz > 0.001 && tz < hit.t) {
-            float3 wp = ro + rd * tz;
-            if (wp.y >= 0.14 && wp.y < 6.5 && abs(wp.x) < 14.0) {
-                hit.t = tz;
-                hit.kind = HIT_WALL;
-                hit.pos = wp;
-                hit.normal = float3(0, 0, 1);
+    // 7. Full 360-degree Enclosed Architectural Room (cast concrete lab / basalt foundry / sunlit travertine gallery)
+    // Intersects inward-facing surfaces only so orbiting/flying from any angle sees finished architecture, never empty void!
+    {
+        float rx = (gSceneId == 1) ? 6.2 : 6.8;
+        float rzMin = (gSceneId == 1) ? -4.4 : -4.6;
+        float rzMax = (gSceneId == 1) ? 6.2 : 6.8;
+        float ryFloor = -0.85;
+        float ryCeil  = (gSceneId == 2) ? 4.85 : 4.65;
+
+        // Architectural room floor at y = -0.85
+        if (rd.y < -1e-5) {
+            float t = (ryFloor - ro.y) / rd.y;
+            if (t > 0.001 && t < hit.t) {
+                float3 p = ro + rd * t;
+                if (abs(p.x) <= rx + 0.05 && p.z >= rzMin - 0.05 && p.z <= rzMax + 0.05) {
+                    hit.t = t; hit.kind = HIT_ROOM_FLOOR; hit.pos = p; hit.normal = float3(0, 1, 0);
+                }
+            }
+        }
+        // Architectural ceiling (Scene 3 opens a large sunlit atrium skylight bay overhead!)
+        if (rd.y > 1e-5) {
+            float t = (ryCeil - ro.y) / rd.y;
+            if (t > 0.001 && t < hit.t) {
+                float3 p = ro + rd * t;
+                if (abs(p.x) <= rx + 0.05 && p.z >= rzMin - 0.05 && p.z <= rzMax + 0.05) {
+                    bool inSkylight = (gSceneId == 2) && (abs(p.x) < 3.6 && abs(p.z) < 2.5) &&
+                                      (abs(p.x) > 0.09) && (abs(abs(p.x) - 1.8) > 0.08);
+                    if (!inSkylight) {
+                        hit.t = t; hit.kind = HIT_WALL; hit.pos = p; hit.normal = float3(0, -1, 0);
+                    }
+                }
+            }
+        }
+        // Rear wall (z = rzMin)
+        if (rd.z < -1e-5) {
+            float t = (rzMin - ro.z) / rd.z;
+            if (t > 0.001 && t < hit.t) {
+                float3 p = ro + rd * t;
+                if (abs(p.x) <= rx + 0.05 && p.y >= ryFloor - 0.05 && p.y <= ryCeil + 0.05) {
+                    hit.t = t; hit.kind = HIT_WALL; hit.pos = p; hit.normal = float3(0, 0, 1);
+                }
+            }
+        }
+        // Front wall behind camera (z = rzMax) + sleek architectural studio cove strip in Scene 1
+        if (rd.z > 1e-5) {
+            float t = (rzMax - ro.z) / rd.z;
+            if (t > 0.001 && t < hit.t) {
+                float3 p = ro + rd * t;
+                if (abs(p.x) <= rx + 0.05 && p.y >= ryFloor - 0.05 && p.y <= ryCeil + 0.05) {
+                    bool isCove = (gSceneId == 0) && (p.y > 2.95 && p.y < 3.45 && abs(p.x) < 3.2);
+                    hit.t = t; hit.kind = isCove ? HIT_LIGHT : HIT_WALL; hit.pos = p; hit.normal = float3(0, 0, -1);
+                }
+            }
+        }
+        // Left wall (x = -rx) + recessed architectural frosted studio light bay in Scene 1
+        if (rd.x < -1e-5) {
+            float t = (-rx - ro.x) / rd.x;
+            if (t > 0.001 && t < hit.t) {
+                float3 p = ro + rd * t;
+                if (p.z >= rzMin - 0.05 && p.z <= rzMax + 0.05 && p.y >= ryFloor - 0.05 && p.y <= ryCeil + 0.05) {
+                    bool inBay = (gSceneId == 0) && (p.y > 1.35 && p.y < 2.85 && p.z > -1.45 && p.z < 1.45);
+                    bool onBezel = inBay && (p.y < 1.43 || p.y > 2.77 || p.z < -1.37 || p.z > 1.37);
+                    hit.t = t; hit.kind = inBay ? (onBezel ? HIT_MIRROR_BACK : HIT_LIGHT) : HIT_WALL; hit.pos = p; hit.normal = float3(1, 0, 0);
+                }
+            }
+        }
+        // Right wall (x = +rx) + recessed architectural frosted studio light bay in Scene 1
+        if (rd.x > 1e-5) {
+            float t = (rx - ro.x) / rd.x;
+            if (t > 0.001 && t < hit.t) {
+                float3 p = ro + rd * t;
+                if (p.z >= rzMin - 0.05 && p.z <= rzMax + 0.05 && p.y >= ryFloor - 0.05 && p.y <= ryCeil + 0.05) {
+                    bool inBay = (gSceneId == 0) && (p.y > 1.35 && p.y < 2.85 && p.z > -1.45 && p.z < 1.45);
+                    bool onBezel = inBay && (p.y < 1.43 || p.y > 2.77 || p.z < -1.37 || p.z > 1.37);
+                    hit.t = t; hit.kind = inBay ? (onBezel ? HIT_MIRROR_BACK : HIT_LIGHT) : HIT_WALL; hit.pos = p; hit.normal = float3(-1, 0, 0);
+                }
             }
         }
     }
-    if (gSceneId == 0 && rd.z > 1e-5) {
-        // Enclosed darkroom back wall behind camera so mirror reflection shows sleek studio interior (no horizon gap!)
-        float tz = (6.50 - ro.z) / rd.z;
-        if (tz > 0.001 && tz < hit.t) {
-            float3 wp = ro + rd * tz;
-            if (wp.y >= 0.14 && wp.y < 6.5 && abs(wp.x) < 14.0) {
-                hit.t = tz;
-                hit.kind = HIT_WALL;
-                hit.pos = wp;
-                hit.normal = float3(0, 0, -1);
-            }
-        }
+}
+
+bool traceSceneEx(float3 ro, float3 rd, float tMax, bool fullDetail,
+                  float3 activeMin, float3 activeMax,
+                  StructuredBuffer<uint> brickLUT, StructuredBuffer<uint2> coarseOcc,
+                  Texture3D<float> sdfTex, StructuredBuffer<float4> brickOpt,
+                  out HitInfo hit) {
+    hit.t = tMax;
+    hit.kind = HIT_NONE;
+    hit.matId = 0; hit.pos = 0; hit.normal = float3(0,1,0);
+    hit.temp = 295; hit.sigDiff = 0; hit.theta = 0; hit.damage = 0;
+
+    traceLabGeometry(ro, rd, tMax, fullDetail, hit);
+
+    HitInfo mpmHit;
+    if (traceMPMSurface(ro, rd, hit.t, activeMin, activeMax, brickLUT, coarseOcc, sdfTex, brickOpt, mpmHit)) {
+        hit = mpmHit;
     }
-    if (gSceneId == 1 && rd.x > 1e-5) {
-        float tx = (4.20 - ro.x) / rd.x;
-        if (tx > 0.001 && tx < hit.t) {
-            float3 wp = ro + rd * tx;
-            if (wp.y >= 0.14 && wp.y < 6.5 && wp.z > -3.8 && wp.z < 6.0) {
-                hit.t = tx;
-                hit.kind = HIT_WALL;
-                hit.pos = wp;
-                hit.normal = float3(-1, 0, 0);
-            }
-        }
-    }
+    return hit.kind != HIT_NONE;
 }
 
 bool traceScene(float3 ro, float3 rd, float tMax,
@@ -626,18 +769,7 @@ bool traceScene(float3 ro, float3 rd, float tMax,
                 StructuredBuffer<uint> brickLUT, StructuredBuffer<uint2> coarseOcc,
                 Texture3D<float> sdfTex, StructuredBuffer<float4> brickOpt,
                 out HitInfo hit) {
-    hit.t = tMax;
-    hit.kind = HIT_NONE;
-    hit.matId = 0; hit.pos = 0; hit.normal = float3(0,1,0);
-    hit.temp = 295; hit.sigDiff = 0; hit.theta = 0; hit.damage = 0;
-
-    traceLabGeometry(ro, rd, tMax, hit);
-
-    HitInfo mpmHit;
-    if (traceMPMSurface(ro, rd, hit.t, activeMin, activeMax, brickLUT, coarseOcc, sdfTex, brickOpt, mpmHit)) {
-        hit = mpmHit;
-    }
-    return hit.kind != HIT_NONE;
+    return traceSceneEx(ro, rd, tMax, true, activeMin, activeMax, brickLUT, coarseOcc, sdfTex, brickOpt, hit);
 }
 
 static const float PHOTON_CELL_SIZE = 0.044;

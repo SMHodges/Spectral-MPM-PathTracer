@@ -20,7 +20,8 @@ Real-time 4K GPU multi-material thermo-mechanical MLS-MPM continuum physics engi
   - **Zero-grain spectral transport & optics**: deterministic primary Fresnel reflection/refraction split, rich procedural studio HDRI softboxes/sky dome, 4-wavelength stratified spectral transport (`380-780 nm`), deterministic 3-wavelength Sellmeier chromatic prism exit splitting, Airy thin-film interference (AR coatings & temperature-driven tempered obsidian), Beer-Lambert absorption, and CIE 1931 XYZ to ACES filmic sRGB conversion.
   - **Real-time 1M caustics & 3D volumetric photon shafts**: 1,048,576 spectral photons/frame with 2x2 bilinear tangent splatting and density-adaptive sparse-cell filtering deposit noise-free rainbow caustics AND scatter into a `160x96x160` `RGBA16F` 3D volume grid for floating rainbow laser shafts, Snell-refracted underwater sunbeam god-rays, and firelit quench steam.
   - **Stokes-Mueller polarization & Magic-Lens Polariscope (`O`)**: cycles `OFF` -> interactive circular **Magic-Lens Polariscope** (reveals live Cauchy stress birefringence inside a physical analyzer ring) -> `FULL` crossed-polarizer view.
-  - **ReSTIR DI + GI + SSS + 4K SVGF**: 5-candidate ReSTIR direct lighting with finite-area molten falloff over sun, collimator beam, overhead softbox, and live molten-glass bricks, plus multi-bounce GI, volumetric SSS, motion-vector SVGF temporal + 3-pass a-trous denoising (`step = 1, 3, 6`), and multi-mip HDR spectral bloom.
+  - **4K clarity & 360-degree 3D architecture**: full enclosed procedural rooms (cast-concrete lab with 3D elevated Thorlabs optical table, pneumatic legs, thick machined mirror housing & recessed frosted studio light bays; carved basalt foundry chamber; sunlit travertine gallery atrium) with analytic 4K PBR normal/roughness maps (countersunk M6 holes, grout bevels, formwork panel reveals).
+  - **Albedo-demodulated 4K SVGF + CAS + ReSTIR DI**: 5-candidate ReSTIR direct lighting over sun, collimator beam, studio softboxes, and live molten-glass bricks, plus multi-bounce GI and volumetric SSS. Pure irradiance is denoised separately via motion-vector SVGF (`step = 1, 3, 6`) while specular/caustics pass untouched at native 4K before albedo re-modulation, restrained HDR bloom, and zero-ringing 5-tap CAS sharpening.
 
 ## Build
 
@@ -74,25 +75,23 @@ Or invoke the binary directly:
 
 ## Performance (RTX 5090, Native 4K `3840x2160`)
 
-Measured via `--benchmark 60` at native 4K (`3840x2160`, 5 MLS-MPM substeps/frame with low-viscosity `gamma=7` Tait EOS water, `512x320x512` material-adaptive `R16F` SDF, 1M bilinear-splat spectral caustic + volumetric photons, 131K secondary particles, deterministic-Fresnel hero-wavelength polarized PT + half-res volumetric raymarch + 3-pass 4K SVGF + spectral bloom + 4K HUD):
+Measured via `--benchmark 60` at native 4K (`3840x2160`, 5 MLS-MPM substeps/frame, `512x320x512` material-adaptive `R16F` SDF, 1M bilinear-splat spectral caustic + volumetric photons, 131K secondary particles, full 360-degree architectural rooms, 4K albedo-demodulated SVGF + PBR normals + CAS):
 
 | Workload | DX12 | Vulkan 1.3 |
 |---|---:|---:|
-| Scene 1 — Optical Shatter & Stress Lab (4K, 1M particles) | 14.20 ms (70.4 FPS) | 11.52 ms (86.8 FPS) |
-| Scene 2 — Molten Glass & Ice Foundry (4K, 1M particles) | 12.86 ms (77.8 FPS) | 12.42 ms (80.5 FPS) |
-| Scene 3 — Wave Tank & Submerged Crystals (4K, 1M particles) | 11.45 ms (87.4 FPS) | 10.93 ms (91.5 FPS) |
-| Scene 1 — High-Density Stress Test (4K, 4.19M particles) | 25.52 ms (39.2 FPS) | 23.54 ms (42.5 FPS) |
-| Scene 1 — Scaled 1080p Reference (1920x1080, 1M particles) | 7.67 ms (130.4 FPS) | 6.73 ms (148.5 FPS) |
+| Scene 1 — Optical Shatter & Stress Lab (4K, 1M particles) | 13.92 ms (71.8 FPS) | 11.87 ms (84.3 FPS) |
+| Scene 2 — Molten Glass & Ice Foundry (4K, 1M particles) | 11.32 ms (88.3 FPS) | 11.72 ms (85.3 FPS) |
+| Scene 3 — Wave Tank & Submerged Crystals (4K, 1M particles) | 10.63 ms (94.1 FPS) | 10.46 ms (95.6 FPS) |
 
-Per-pass native 4K GPU breakdown on Scene 3 (`1,048,576` particles, `7,046` active `4x4x4` bricks on both backends, `525K` caustic deposits/frame):
+Per-pass native 4K GPU breakdown on Scene 3 (`1,048,576` particles, `7,046` active `4x4x4` bricks on both backends, `527K` caustic deposits/frame):
 
 | Pass | DX12 | Vulkan 1.3 |
 |---|---:|---:|
-| MPM Physics (5 substeps, 1M particles) | 3.00 ms | 3.77 ms |
-| 512x320x512 Liquid-Mirror / Crystal SDF Recon | 0.68 ms | 0.69 ms |
-| 1M Caustic Photons + 3D Volume + SecP | 0.68 ms | 0.70 ms |
-| 4K Deterministic-Fresnel Spectral Path Tracer | 4.83 ms | 3.51 ms |
-| Half-Res VolMarch + Secondary Particle Streaks | 0.20 ms | 0.22 ms |
-| 4K SVGF Temporal + 3x A-Trous Denoiser | 1.91 ms | 1.85 ms |
-| 4K Spectral Bloom + Tonemap + HUD | 0.17 ms | 0.22 ms |
-| **Total 4K Frame Time** | **11.45 ms (87.4 FPS)** | **10.93 ms (91.5 FPS)** |
+| MPM Physics (5 substeps, 1M particles) | 2.91 ms | 3.49 ms |
+| 512x320x512 Liquid-Mirror / Crystal SDF Recon | 0.67 ms | 0.65 ms |
+| 1M Caustic Photons + 3D Volume + SecP | 0.67 ms | 0.72 ms |
+| 4K Deterministic-Fresnel Spectral Path Tracer | 4.36 ms | 3.55 ms |
+| Half-Res VolMarch + Secondary Particle Streaks | 0.21 ms | 0.22 ms |
+| 4K Albedo-Demodulated SVGF (Temporal + 3x A-Trous) | 1.62 ms | 1.64 ms |
+| 4K Bloom + CAS + Tonemap + HUD | 0.21 ms | 0.24 ms |
+| **Total 4K Frame Time** | **10.63 ms (94.1 FPS)** | **10.46 ms (95.6 FPS)** |

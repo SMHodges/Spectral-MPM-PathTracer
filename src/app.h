@@ -126,6 +126,7 @@ private:
     BufferHandle  m_resBuf[2]{};
     TextureHandle m_texRawDiff{};
     TextureHandle m_texRawSpec{};
+    TextureHandle m_texAlbedo{};
     TextureHandle m_texGBuf0[2]{};
     TextureHandle m_texGBuf1{};
     TextureHandle m_texVolScatter{}; // half-res RGBA16F volumetric raymarch result
