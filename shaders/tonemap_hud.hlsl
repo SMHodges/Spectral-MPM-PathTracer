@@ -7,6 +7,7 @@ Texture2D<float4> gDiffTex       : register(t8);
 Texture2D<float4> gSpecTex       : register(t9);
 Texture2D<float4> gBloomTex      : register(t10);
 Texture2D<float4> gVolScatterTex : register(t11);
+Texture2D<float4> gAlbedoTex     : register(t12);
 
 RWTexture2D<float4> gOutTex : register(u8);
 
@@ -222,12 +223,13 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     uint2 px = dtid.xy;
     float2 uv = (float2(px) + 0.5) / float2(gWidth, gHeight);
 
-    float3 diff = gDiffTex[px].rgb;
-    float3 spec = gSpecTex[px].rgb;
-    float3 hdr  = diff + spec;
+    // Native 4K albedo re-modulation: denoised pure irradiance * razor-sharp 4K PBR albedo + untouched 4K Spec!
+    float3 hdr = gDiffTex[px].rgb * gAlbedoTex[px].rgb + gSpecTex[px].rgb;
 
-    // Composite half-res 3D volumetric photon beams + steam via 4-tap rotated bilinear tent filter!
-    // Completely eliminates IGN crosshatch dithering on laser shafts at zero temporal lag (~0.01ms).
+    float  volTrans = 1.0;
+    float3 volBloomAdd = float3(0, 0, 0);
+
+    // Composite half-res 3D volumetric photon beams + steam via 4-tap rotated bilinear tent filter
     if (gDebugView < VIEW_CAUSTICS) {
         float2 volTexel = 2.0 / float2(gWidth, gHeight);
         float4 vol = 0.25 * (
@@ -241,19 +243,39 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             float2 dVec = (uv - gLensPos) * float2(gCamRight.w, 1.0);
             if (length(dVec) < gLensRadius) volMask = 0.14;
         }
-        hdr = hdr * lerp(1.0, vol.a, volMask) + vol.rgb * volMask;
+        volTrans = lerp(1.0, vol.a, volMask);
+        volBloomAdd += vol.rgb * volMask;
     }
 
     if (gDebugView < VIEW_BRICKS_SDF) {
+        // Restrained optical halation bloom (threshold 3.4 -> zero milky haze on crystal & highlights!)
         float3 bloom = gBloomTex.SampleLevel(gLinearClamp, uv, 0).rgb;
-        hdr += bloom * 0.28;
+        volBloomAdd += bloom * 0.075;
     }
+
+    hdr = hdr * volTrans + volBloomAdd;
 
     float3 col;
     if (gDebugView >= VIEW_BRICKS_SDF) {
         col = saturate(hdr);
     } else {
         col = acesFilmic(hdr * gExposure);
+        // Zero-ringing 5-tap Contrast-Adaptive Sharpening (CAS) for razor-sharp native 4K optical bite!
+        int2 ipx = int2(px);
+        int2 pL = int2(max(ipx.x - 1, 0), ipx.y);
+        int2 pR = int2(min(ipx.x + 1, int(gWidth) - 1), ipx.y);
+        int2 pU = int2(ipx.x, max(ipx.y - 1, 0));
+        int2 pD = int2(ipx.x, min(ipx.y + 1, int(gHeight) - 1));
+        float3 cL = acesFilmic(((gDiffTex[pL].rgb * gAlbedoTex[pL].rgb + gSpecTex[pL].rgb) * volTrans + volBloomAdd) * gExposure);
+        float3 cR = acesFilmic(((gDiffTex[pR].rgb * gAlbedoTex[pR].rgb + gSpecTex[pR].rgb) * volTrans + volBloomAdd) * gExposure);
+        float3 cU = acesFilmic(((gDiffTex[pU].rgb * gAlbedoTex[pU].rgb + gSpecTex[pU].rgb) * volTrans + volBloomAdd) * gExposure);
+        float3 cD = acesFilmic(((gDiffTex[pD].rgb * gAlbedoTex[pD].rgb + gSpecTex[pD].rgb) * volTrans + volBloomAdd) * gExposure);
+        float3 mn = min(col, min(min(cL, cR), min(cU, cD)));
+        float3 mx = max(col, max(max(cL, cR), max(cU, cD)));
+        float3 amp = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, 1e-4)));
+        float3 wCas = -0.14 * amp;
+        col = saturate((col + wCas * (cL + cR + cU + cD)) / (1.0 + 4.0 * wCas));
+
         float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
         col = saturate(lerp(float3(luma, luma, luma), col, 1.12));
     }

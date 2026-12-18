@@ -21,10 +21,10 @@ bool intersectBox(float3 ro, float3 invRd, float3 bMin, float3 bMax, out float t
     return t1 > max(t0, 0.0);
 }
 
-// Interleaved Gradient Noise for silky temporal-friendly volumetric jitter
-float ign(uint2 px, uint frame) {
-    float2 p = float2(px) + float(frame & 15u) * float2(5.588238, 5.588238);
-    return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
+// Uncorrelated golden-ratio hash jitter (breaks up diagonal IGN striping on thin laser shafts completely!)
+float volJitter(uint2 px, uint frame) {
+    uint h = pcgHash(px.x * 1664525u ^ pcgHash(px.y * 1013904223u));
+    return frac(float(h & 0xFFFFu) * (1.0 / 65536.0) + float(frame & 63u) * 0.61803399);
 }
 
 [numthreads(8, 8, 1)]
@@ -62,15 +62,15 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     }
 
     float tStart = max(t0, 0.08);
-    float tEnd   = min(t1, min(maxDepth, 14.0));
+    float tEnd   = min(t1, min(maxDepth, tStart + 8.5));
     if (tEnd <= tStart + 0.01) {
         gVolScatter[dtid.xy] = float4(0, 0, 0, 1);
         return;
     }
 
-    static const int STEPS = 48;
+    static const int STEPS = 64;
     float stepLen = (tEnd - tStart) / float(STEPS);
-    float jitter = ign(dtid.xy, gFrameIndex);
+    float jitter = volJitter(dtid.xy, gFrameIndex);
 
     float3 sunD = normalize(gSunDir.xyz);
     float cosSun = dot(rd, sunD);
